@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SuperToken result</title>
+<style>
+:root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif}
+body{margin:0;color:CanvasText;background:transparent}
+main{border:1px solid color-mix(in srgb,CanvasText 15%,transparent);border-radius:14px;overflow:hidden}
+header{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;font-weight:600;font-size:13px;background:color-mix(in srgb,CanvasText 5%,transparent)}
+button{font:inherit;font-weight:500;cursor:pointer;color:inherit;background:transparent;border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:8px;padding:4px 10px}
+pre{margin:0;padding:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;font:13px/1.6 ui-monospace,Consolas,monospace}
+</style></head>
+<body><main><header>SuperToken<button type="button" disabled>Copy</button></header>
+<pre aria-live="polite">Waiting for the result…</pre></main>
+<script>
+const output = document.querySelector("pre");
+const button = document.querySelector("button");
+function notify(method,params={}) {
+  parent.postMessage({jsonrpc:"2.0",method,params},"*");
+}
+addEventListener("message", event => {
+  if (event.source !== parent || event.data?.jsonrpc !== "2.0") return;
+  const msg = event.data;
+  if (msg.id === 1 && msg.result) notify("ui/notifications/initialized");
+  if (msg.method !== "ui/notifications/tool-result") return;
+  const text = msg.params?.content?.find(part => part.type === "text")?.text;
+  if (typeof text !== "string") return;
+  output.textContent = text;
+  button.disabled = false;
+  button.textContent = "Copy";
+  notify("ui/notifications/size-changed",{height:document.body.scrollHeight});
+});
+button.onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(output.textContent);
+    button.textContent = "Copied";
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(output);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    button.textContent = "Text selected";
+  }
+};
+parent.postMessage({jsonrpc:"2.0",id:1,method:"ui/initialize",params:{
+  appInfo:{name:"SuperToken",version:"0.1.0"},appCapabilities:{},protocolVersion:"2026-01-26"
+}},"*");
+</script></body></html>

@@ -1,0 +1,16 @@
+[boilerplate]
+record = """public sealed record {{name}}(int Id, string Name);
+"""
+struct = """#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct {{name}} {
+    pub id: u64,
+    pub name: String,
+}
+"""
+rstest = """#[test]
+fn {{name}}() {
+    // Arrange
+    // Act
+    // Assert
+}
+"""

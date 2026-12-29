@@ -1,0 +1,23 @@
+# Project bindings for SuperToken itself. All paths are relative to this file.
+[paths]
+plan = "PLAN.md"
+arch = "ARCHITECTURE.md"
+engine = "src/lib.rs"
+manifest = "Cargo.toml"
+source = "src"
+
+[aliases]
+recent = "log 5"
+intro = "read plan 1 8"
+
+[text]
+about = "SuperToken expands short, scoped requests into local operations or reusable text."
+
+[boilerplate]
+module = """//! {{name}}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+}
+"""

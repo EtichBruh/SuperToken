@@ -1,0 +1,34 @@
+# Local SuperToken shortcuts
+
+Run `.\st` from this folder, or `..\st --root ..` from `src`. The executable is local. No shell profile changes are needed. In the demo use `.\st --root target/demo` before the request. An optional group prefix, such as `pwsh read` or `git changed`, makes the group explicit.
+
+| Request | Expansion and purpose |
+|---|---|
+| `groups`, `list [group]`, `find words` | Show group state, list available names or filter the catalog |
+| `preview REQUEST` | Inspect a resolved request without dispatch |
+| `files [path]` | PowerShell Get-ChildItem, sorted immediate children including hidden entries |
+| `read path [start] [count]` | Get-Content slice from line 1 by default, up to 40 lines by default |
+| `tail path [count]` | Get-Content -Tail, default 20 lines |
+| `match path phrase` | Select-String literal search with line numbers, first 100 matches |
+| `status`, `log [count]` | git status --short --branch and git log --oneline, default 10 commits |
+| `changed ref [path]`, `stat ref [path]`, `diff ref [path]` | git diff ref...HEAD with --name-only, --stat or patch output |
+| `work [path]`, `staged [path]` | git diff against the index or git diff --cached |
+| `record Name`, `struct Name`, `rstest name` | Render a C# record, Rust struct or Rust test |
+| `write FILE WORD [NAME]` | CLI only, create a new file from a snippet |
+| `expand TEXT` | Insert text entries with @word, escape with @@ |
+| `fill VERB ARGS` | Expand @word inside individual argument slots, then validate |
+| `workspace` | Check the root the process was started in |
+| MCP tool `display` | Present a snippet or expanded text inline when supported |
+| `use GROUP`, `leave GROUP` | Enable or disable groups in the current MCP process |
+| `remember GROUP WORD VALUE`, `capture WORD REQUEST` | Define a session word or snapshot output into the MCP text group |
+
+Root project aliases are `intro` for `read plan 1 8`, `recent` for `log 5` (requires a checkout), `module NAME` for a Rust module and `about` for a description. Run `list paths` to see filenames. In the demo, `changes` binds `changed main`, `showplayer` binds `read player`, and `interface NAME` renders a C# interface.
+
+Rebuild and test with `.\build.ps1 -Test -Offline` using the warmed cache. From a fresh shell in this folder, read the latest test log with
+
+```powershell
+$log = Get-ChildItem target/logs/test-*.log | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+Get-Content -LiteralPath $log.FullName
+```
+
+Build logs use the same path with `build-*.log`. Individual SuperToken calls print their results directly and do not persist file contents to a log.

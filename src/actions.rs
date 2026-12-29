@@ -1,0 +1,265 @@
+use crate::{Plan::*, Result, Session};
+use std::path::{Component, Path};
+use std::process::{Command, Stdio};
+
+#[derive(Debug, PartialEq)]
+pub enum Plan {
+    Info(String),
+    Snippet(String),
+    Git(Vec<String>),
+    Pwsh {
+        script: &'static str,
+        path: String,
+        data: String,
+        count: u32,
+    },
+}
+
+impl Plan {
+    pub fn preview(&self) -> String {
+        match self {
+            Info(value) | Snippet(value) => value.clone(),
+            Git(args) => format!("git {args:?}"),
+            Pwsh {
+                script,
+                path,
+                data,
+                count,
+            } => format!("pwsh path={path:?} data={data:?} count={count}\n{script}"),
+        }
+    }
+}
+
+pub(crate) fn relative(path: &str) -> Result<()> {
+    if path.is_empty()
+        || path.contains([':', '\0', '\n', '\r'])
+        || Path::new(path)
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err("use a workspace-relative path without parent traversal".into());
+    }
+    Ok(())
+}
+
+pub fn checked_file(root: &Path, path: &str) -> Result<std::path::PathBuf> {
+    relative(path)?;
+    let full = root.join(path);
+    let canonical = full.canonicalize().map_err(|e| format!("{path}: {e}"))?;
+    if !canonical.starts_with(root) {
+        return Err("path leaves workspace".into());
+    }
+    Ok(canonical)
+}
+
+fn path_arg(session: &Session, token: &str) -> Result<String> {
+    if let Some(path) = session.vocab.paths.get(token) {
+        session.enabled("paths")?;
+        return Ok(path.clone());
+    }
+    if crate::identifier(token) {
+        return Err(format!(
+            "unknown path word {token}. Use ./{token} for a literal"
+        ));
+    }
+    relative(token)?;
+    Ok(token.into())
+}
+
+fn number(arg: Option<&&str>, default: u32, limit: u32) -> Result<u32> {
+    match arg {
+        None => Ok(default),
+        Some(s) => s
+            .parse()
+            .ok()
+            .filter(|n| (1..=limit).contains(n))
+            .ok_or_else(|| format!("expected an integer in 1..={limit}")),
+    }
+}
+
+// Request values travel only in environment variables, never in the script text.
+const READ: &str = "Get-Content -LiteralPath $env:ST_PATH | Select-Object -Skip ([int]$env:ST_DATA - 1) -First ([int]$env:ST_COUNT)";
+const TAIL: &str = "Get-Content -LiteralPath $env:ST_PATH -Tail ([int]$env:ST_COUNT)";
+const FILES: &str = "Get-ChildItem -LiteralPath $env:ST_PATH -Force | Sort-Object Name | Select-Object -ExpandProperty Name";
+const MATCH: &str = "Select-String -LiteralPath $env:ST_PATH -SimpleMatch -Pattern $env:ST_DATA | Select-Object -First 100 | ForEach-Object { '{0}: {1}' -f $_.LineNumber, $_.Line }";
+
+pub(crate) fn operation(session: &Session, verb: &str, args: &[&str]) -> Result<Plan> {
+    let bad = || format!("invalid arguments for {verb}. Try find {verb}");
+    let target = |s: &str| path_arg(session, s);
+    let git = |v: Vec<&str>| Git(v.into_iter().map(str::to_owned).collect());
+    let pwsh = |script, path, data, count| Pwsh {
+        script,
+        path,
+        data,
+        count,
+    };
+    match verb {
+        "status" if args.is_empty() => Ok(git(vec!["status", "--short", "--branch"])),
+        "log" if args.len() <= 1 => Ok(git(vec![
+            "log",
+            "--oneline",
+            "-n",
+            &number(args.first(), 10, 500)?.to_string(),
+        ])),
+        "changed" | "diff" | "stat" | "work" | "staged" => {
+            let mut v = vec![
+                "diff".to_string(),
+                "--no-ext-diff".into(),
+                "--no-textconv".into(),
+            ];
+            let rest = match verb {
+                "work" => args,
+                "staged" => {
+                    v.push("--cached".into());
+                    args
+                }
+                _ => {
+                    let (&branch, rest) = args.split_first().ok_or_else(bad)?;
+                    if branch.is_empty()
+                        || branch.starts_with('-')
+                        || branch.contains("..")
+                        || !branch
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"/_-.".contains(&c))
+                    {
+                        return Err("expected a simple branch, tag or commit".into());
+                    }
+                    match verb {
+                        "changed" => v.push("--name-only".into()),
+                        "stat" => v.push("--stat".into()),
+                        _ => (),
+                    }
+                    v.push(format!("{branch}...HEAD"));
+                    rest
+                }
+            };
+            v.push("--".into());
+            match rest {
+                [] => (),
+                [p] => v.push(target(p)?),
+                _ => return Err(bad()),
+            }
+            Ok(Git(v))
+        }
+        "files" if args.len() <= 1 => Ok(pwsh(
+            FILES,
+            target(args.first().copied().unwrap_or("."))?,
+            String::new(),
+            0,
+        )),
+        "read" if (1..=3).contains(&args.len()) => Ok(pwsh(
+            READ,
+            target(args[0])?,
+            number(args.get(1), 1, 100_000_000)?.to_string(),
+            number(args.get(2), 40, 2000)?,
+        )),
+        "tail" if (1..=2).contains(&args.len()) => Ok(pwsh(
+            TAIL,
+            target(args[0])?,
+            String::new(),
+            number(args.get(1), 20, 2000)?,
+        )),
+        "match" if args.len() >= 2 => Ok(pwsh(MATCH, target(args[0])?, args[1..].join(" "), 100)),
+        _ => Err(bad()),
+    }
+}
+
+pub struct Output {
+    pub stdout: String,
+    pub stderr: String,
+    pub code: i32,
+}
+
+pub fn run(root: &Path, plan: Plan) -> Result<Output> {
+    let mut child = match plan {
+        Info(mut value) => {
+            if !value.ends_with('\n') {
+                value.push('\n');
+            }
+            return Ok(Output {
+                stdout: value,
+                stderr: String::new(),
+                code: 0,
+            });
+        }
+        Snippet(value) => {
+            return Ok(Output {
+                stdout: value,
+                stderr: String::new(),
+                code: 0,
+            });
+        }
+        Git(args) => {
+            if !root.join(".git").exists() {
+                return Err("no Git checkout at workspace root. Set --root to a repository".into());
+            }
+            let mut cmd = Command::new("git");
+            for (key, _) in std::env::vars_os() {
+                if key
+                    .to_string_lossy()
+                    .to_ascii_uppercase()
+                    .starts_with("GIT_")
+                {
+                    cmd.env_remove(key);
+                }
+            }
+            cmd.args([
+                "--no-pager",
+                "--no-optional-locks",
+                "--literal-pathspecs",
+                "-c",
+                "core.fsmonitor=false",
+            ])
+            .args(args);
+            cmd
+        }
+        Pwsh {
+            script,
+            path,
+            data,
+            count,
+        } => {
+            let full = checked_file(root, &path)?;
+            if script != FILES && !full.is_file() {
+                return Err("expected a regular file".into());
+            }
+            let mut cmd = Command::new("pwsh");
+            cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+                .arg(format!("$ErrorActionPreference='Stop'; {script}"))
+                .env("ST_PATH", full)
+                .env("ST_DATA", data)
+                .env("ST_COUNT", count.to_string());
+            cmd
+        }
+    };
+    let name = child.get_program().to_string_lossy().into_owned();
+    let out = child
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{name}: {e}"))?;
+    Ok(Output {
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        code: out.status.code().unwrap_or(1),
+    })
+}
+
+/// Only the CLI has this capability. Never replace an existing file.
+pub fn write_new(root: &Path, filename: &str, plan: Plan) -> Result<()> {
+    use std::io::Write;
+    let Snippet(text) = plan else {
+        return Err("write expects a snippet".into());
+    };
+    relative(filename)?;
+    let path = Path::new(filename);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = checked_file(root, parent.to_str().ok_or("invalid path")?)?;
+    let dest = dir.join(path.file_name().ok_or("missing filename")?);
+    std::fs::File::create_new(dest)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("{filename}: {e}"))
+}
