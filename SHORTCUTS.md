@@ -23,7 +23,8 @@ Run `.\st` from this folder, or `..\st --root ..` from `src`. The executable is 
 | `workspace` | Check the root the process was started in |
 | MCP tool `display` | Present a snippet or expanded text inline when supported |
 | `use GROUP`, `leave GROUP` | Enable or disable groups in the current MCP process |
-| `remember GROUP WORD VALUE`, `capture WORD REQUEST` | Define a session word or snapshot output into the MCP text group |
+| `project GROUP WORD VALUE`, `global GROUP WORD VALUE` | Add to the project or user TOML dictionary. Changes load on the next request. |
+| `session GROUP WORD VALUE`, `capture WORD REQUEST` | Define a session word or snapshot output into the MCP text group |
 
 The [optional global dictionary](packs/global.toml) adds `last`, `recent`, `tracked`, `reporoot`, `remotes`, `ignored PATH...`, `indexcheck`, `indexstat`, `indexfind TEXT`, `mainfiles`, `mainstat`, `maindiff`, `readme`, `instructions` and `releaseflow`. Use `list text` for command snippets. For example, `verifyrust` prints the offline build command. See [installation](README.md#global-and-project-dictionaries).
 

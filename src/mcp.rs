@@ -73,7 +73,8 @@ impl Server {
         if input.line.len() > 8192 || input.line.contains('\0') {
             return Err("invalid display request".into());
         }
-        let session = self.0.lock().map_err(|_| "session unavailable")?;
+        let mut session = self.0.lock().map_err(|_| "session unavailable")?;
+        session.refresh()?;
         let plan = if let Some(text) = input.line.strip_prefix("expand ") {
             session.resolve(&["expand", text])?
         } else {
@@ -87,23 +88,41 @@ impl Server {
     }
 
     #[tool(
-        description = "SuperToken for local read-only Git, PowerShell and snippets. Try workspace, list, find WORD, preview REQUEST, read PATH START COUNT, changed REF PATH. Session: remember text WORD VALUE, capture WORD REQUEST, expand multiline TEXT with @word, fill VERB ARGS with @word inside an argument. Return expanded text when asked. No shell syntax or file writes."
+        description = "Local Git, PowerShell and snippets. find WORD, preview REQUEST, read PATH START COUNT, changed REF PATH. Define with session|project|global GROUP WORD VALUE. Project/global write dictionaries. capture WORD REQUEST, expand TEXT with @word, fill VERB ARGS."
     )]
     async fn st(&self, Parameters(input): Parameters<Request>) -> Result<String, String> {
+        if input.line.len() > 8192 || input.line.contains('\0') {
+            return Err("expected up to 8192 bytes without NUL".into());
+        }
         let body = input
             .line
             .trim_start_matches([' ', '\t'])
             .strip_prefix("expand")
             .and_then(|s| s.strip_prefix(char::is_whitespace));
-        if input.line.len() > 8192
-            || input.line.contains('\0')
-            || (body.is_none() && input.line.contains(['\r', '\n']))
-        {
-            return Err("expected up to 8192 bytes. Only expand accepts multiline text".into());
+        let mut args: Vec<_> = input.line.split_whitespace().collect();
+        let definition = matches!(
+            args.as_slice(),
+            ["session" | "global" | "project", _, _, _, ..]
+        );
+        if definition {
+            // Keep the entire value after the three header words, including indentation.
+            let mut line = input.line.as_str();
+            for word in &args[..3] {
+                line = &line.trim_start()[word.len()..];
+            }
+            args.truncate(3);
+            args.push(line.strip_prefix(char::is_whitespace).unwrap_or_default());
         }
-        let args: Vec<_> = input.line.split_whitespace().collect();
+        if !definition && body.is_none() && input.line.contains(['\r', '\n']) {
+            return Err(
+                "expected up to 8192 bytes. Only definitions and expand accept multiline text"
+                    .into(),
+            );
+        }
+
         let (root, plan, capture) = {
             let mut session = self.0.lock().map_err(|_| "session unavailable")?;
+            session.refresh()?;
             let (plan, capture) = match args.as_slice() {
                 ["capture", name, rest @ ..] => (session.resolve(rest)?, Some(*name)),
                 ["expand", ..] => (
@@ -127,7 +146,7 @@ impl Server {
                 .0
                 .lock()
                 .map_err(|_| "session unavailable")?
-                .request(&["remember", "text", name, &out.stdout], true)?;
+                .request(&["session", "text", name, &out.stdout], true)?;
             return Ok(saved.preview());
         }
         let mut text = out.stdout + &out.stderr;

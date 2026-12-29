@@ -58,15 +58,16 @@ Example management requests, separate from ordinary use, could look like this.
 
 ```text
 groups
-use git server
-find git changed files
-list server boilerplate
-remember server text notice from 17 content
-inspect server text notice
+use git text
+find git changed
+list boilerplate
+session text notice example
+capture history log 3
+expand @notice @history
 leave git
 ```
 
-Here `17` is a short host-assigned call ID. The host can capture an eligible field or line range without making the model repeat it. On a lookup miss the model can send a literal once and name it from the resulting call. Deduplicate within scope and type. Default new entries to the session. Promote persistent project entries explicitly.
+`capture` saves a request result without making the model repeat it. Deduplicate within scope and type. Default new entries to the session. Promote persistent project entries explicitly.
 
 ## Plain text at the model boundary
 

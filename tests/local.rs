@@ -84,7 +84,7 @@ fn fill_keeps_each_argument_in_its_original_slot() {
         ("path", "World Map.cs"),
         ("verb", "log"),
     ] {
-        s.request(&["remember", "text", name, value], true).unwrap();
+        s.request(&["session", "text", name, value], true).unwrap();
     }
     assert_eq!(
         s.resolve(&["fill", "changed", "@branch", "@path"]).unwrap(),
@@ -104,7 +104,7 @@ fn text_expands_once_only_on_request() {
     let dir = fixture();
     let mut session = Session::open_with_dictionary(dir.path(), None).unwrap();
     session
-        .request(&["remember", "text", "literal", "@notice"], true)
+        .request(&["session", "text", "literal", "@notice"], true)
         .unwrap();
     assert_eq!(
         session
@@ -201,6 +201,42 @@ hello = "Hello {{name}}"
         fs::write(&file, bad).unwrap();
         assert!(!here(&["list"]).status.success(), "{bad}");
     }
+}
+
+#[test]
+fn scoped_cli_definitions_persist_without_overwriting() {
+    let repo = fixture();
+    let other = tempdir().unwrap();
+    let dictionary = other.path().join("settings/dictionary.toml");
+    let run = |args: &[&str]| cli_with_dictionary(repo.path(), args, &dictionary);
+    ok(run(&["global", "aliases", "history", "log", "3"]));
+    ok(run(&["project", "aliases", "history", "log", "1"]));
+    assert!(ok(run(&["list", "aliases"])).contains("history log 1"));
+    assert!(
+        ok(cli_with_dictionary(
+            other.path(),
+            &["list", "aliases"],
+            &dictionary
+        ))
+        .contains("history log 3")
+    );
+    assert!(!run(&["session", "text", "x", "y"]).status.success());
+    assert!(
+        !run(&["project", "aliases", "history", "log", "2"])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&["global", "aliases", "bad", "git", "push"])
+            .status
+            .success()
+    );
+    assert_eq!(ok(run(&["notice"])), "exact  text\n");
+    assert!(
+        !cli(repo.path(), &["global", "text", "disabled", "no"])
+            .status
+            .success()
+    );
 }
 
 #[test]

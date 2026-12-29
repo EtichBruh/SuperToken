@@ -66,7 +66,7 @@ try {
             assert.match(await call('interface IPlayer','display'),/public interface IPlayer/);
         } else {
             assert.match(await call('expand Test — @about'), /SuperToken expands/);
-            await call('remember text term resolve');
+            await call('session text term resolve');
             assert.match(await call('fill match engine @term'), /pub fn resolve/);
             assert.equal(await call('expand One @term\nTwo @term','display'),'One resolve\nTwo resolve');
             sample.text = await call('expand @about','display');

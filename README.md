@@ -63,7 +63,16 @@ New-Item -ItemType Directory -Force "$HOME/.supertoken" | Out-Null
 
 The copy refuses to overwrite an existing dictionary. Merge new entries by hand if needed. Try `last`, `indexstat`, `indexcheck`, `tracked` or `readme 1 5`. Entries under `[text]` such as `stagefiles` return literal command text for review. Keep private data out of shared dictionaries.
 
-Project entries override global entries of the same name and group. Built-in names stay reserved and collisions across groups are errors. Paths resolve in the active workspace. Set `SUPERTOKEN_DICTIONARY` to an alternate file or an empty string to disable the user layer. Each file must be a regular file up to 1 MiB. Restart existing MCP processes after edits.
+Add words from the CLI or MCP using the scope as the command. Omit `.\st` in MCP.
+
+```powershell
+.\st project aliases changes changed main
+.\st global aliases shortlog log 3
+```
+
+For temporary words use `session text term Level` in MCP. The four groups are `aliases`, `paths`, `text` and `boilerplate`. Commands add new words. Edit the corresponding file to change or remove an existing word. Quote a CLI value containing repeated spaces. MCP keeps the value after the third word, including line breaks.
+
+Project entries override global entries of the same name and group. Existing session words keep precedence when a matching entry appears on disk. Built-in names stay reserved and collisions across groups are errors. Paths resolve in the active workspace. Set `SUPERTOKEN_DICTIONARY` to an alternate file or an empty string to disable the user layer. Each file must be a regular file up to 1 MiB. MCP checks both files on every request and reloads changes automatically. Invalid edits return an error until corrected.
 
 Create `.supertoken.toml` in the selected root, or see [this project's configuration](.supertoken.toml). All sections are optional.
 
@@ -87,7 +96,7 @@ Words are case-sensitive ASCII identifiers. They must be unique across groups. A
 - `.\st record Player` renders a bundled C# record. `.\st struct Player` renders a Rust struct.
 - `.\st write Player.cs record Player` creates a UTF-8 file in an existing directory and refuses to overwrite anything.
 - `.\st expand 'Project description — @about'` inserts local text. Type `@@` for a literal at sign. Expansion runs once and only on explicit request. Snippet output preserves its own line endings.
-- CLI configuration is read on each invocation. Restart a persistent adapter to pick up project edits.
+- CLI configuration is read on each invocation. MCP keeps session words, captures and group settings across file edits.
 
 ### ChatGPT desktop and Codex
 
@@ -117,7 +126,7 @@ For another test, use the desktop-owned fixture under `target/desktop-demo` as t
 
 ```text
 list paths
-remember aliases names changed main
+session aliases names changed main
 names player
 capture header read player 1 1
 expand Reuse this definition — @header
@@ -127,7 +136,7 @@ use paths
 names player
 ```
 
-The call after `leave paths` should fail. `capture` stores a successful request's output without returning the full body to the model. `remember` defines a path, alias, text or boilerplate entry by value. Session changes live only for that server process. Use a separate process per workspace. MCP has no file creation operation. Requests are limited to 8 KiB and displayed output to 64 KiB. Capture rejects larger values or warnings. The `expand` command accepts multiline content and preserves spacing. To insert text in a typed argument use `remember text term Level` followed by `fill match player @term`. Each expanded value stays in its original argument slot.
+The call after `leave paths` should fail. `capture` stores a successful request's output without returning the full body to the model. `session` defines a path, alias, text or boilerplate entry by value. Session changes live only for that server process. Use a separate process per workspace. MCP writes only dictionary entries via `project` and `global`. Requests are limited to 8 KiB and displayed output to 64 KiB. Capture rejects larger values or warnings. The `expand` command accepts multiline content and preserves spacing. To insert text in a typed argument use `session text term Level` followed by `fill match player @term`. Each expanded value stays in its original argument slot.
 
 Run `node experiments/desktop-smoke.mjs` as the installing Windows user to verify both registered tools in two ephemeral Codex app-server threads. Add `--global` to test the starter dictionary in both checkouts. This calls tools directly and never starts a model turn.
 

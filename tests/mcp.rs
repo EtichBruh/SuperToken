@@ -6,11 +6,11 @@ use std::process::{Command, Stdio};
 fn stdio_client_can_discover_and_reuse_words() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("some source.txt"), "alpha\nbeta\n").unwrap();
+    let global = dir.path().join("dictionary.toml");
+    let project = dir.path().join(".supertoken.toml");
+    std::fs::write(&global, include_str!("../packs/global.toml")).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_st"))
-        .env(
-            "SUPERTOKEN_DICTIONARY",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/packs/global.toml"),
-        )
+        .env("SUPERTOKEN_DICTIONARY", &global)
         .arg("--root")
         .arg(dir.path())
         .arg("mcp")
@@ -101,15 +101,15 @@ fn stdio_client_can_discover_and_reuse_words() {
         call("workspace", false),
         dir.path().canonicalize().unwrap().display().to_string()
     );
-    call("remember text query alpha", false);
+    call("session text query alpha", false);
     assert_eq!(
         call("expand One  @query\n  @query and @@ok", false),
         "One  alpha\n  alpha and @ok"
     );
     call("read sample\nstatus", true);
-    call("remember paths sample some source.txt", false);
+    call("session paths sample some source.txt", false);
     assert_eq!(call("fill match sample @query", false), "1: alpha");
-    call("remember aliases second read sample 2 1", false);
+    call("session aliases second read sample 2 1", false);
     assert_eq!(call("second", false), "beta");
     call("capture block read sample 1 2", false);
     std::fs::write(dir.path().join("some source.txt"), "after\n").unwrap();
@@ -124,13 +124,41 @@ fn stdio_client_can_discover_and_reuse_words() {
     call("use text", false);
     assert_eq!(call("block", false).replace("\r\n", "\n"), "alpha\nbeta");
     call("leave paths", false);
+    call("global text shared global value", false);
+    assert_eq!(call("shared", false), "global value");
+    call("project text shared first  line\n  second", false);
+    assert_eq!(call("shared", false), "first  line\n  second");
+    call("project text shared overwrite", true);
+    assert!(
+        std::fs::read_to_string(&global)
+            .unwrap()
+            .contains("# Copy to")
+    );
+    std::fs::write(&project, "[text]\nshared='one'").unwrap();
+    assert_eq!(call("shared", false), "one");
+    std::fs::write(&project, "[text]\nshared='two'").unwrap();
+    assert_eq!(call("shared", false), "two");
+    std::fs::write(&project, "[").unwrap();
+    call("shared", true);
+    std::fs::remove_file(&project).unwrap();
+    assert_eq!(call("shared", false), "global value");
+    std::fs::write(&global, "[text]\nshared='changed'\nquery='external'").unwrap();
+    assert_eq!(call("shared", false), "changed");
+    assert_eq!(call("query", false), "alpha");
+    assert_eq!(call("block", false).replace("\r\n", "\n"), "alpha\nbeta");
     call("second", true);
     call("use paths", false);
     assert!(call("preview changed main sample", false).contains("some source.txt"));
-    call("remember paths sample bad.txt", true);
+    call("session paths sample bad.txt", true);
     assert!(call("struct Player", false).contains("pub struct Player"));
     call("write out.rs struct Player", true);
     assert!(!dir.path().join("out.rs").exists());
+    std::fs::write(&global, "[text]\nshared='live display'").unwrap();
+    let displayed = request(
+        "tools/call",
+        json!({"name":"display","arguments":{"line":"shared"}}),
+    );
+    assert_eq!(displayed["content"][0]["text"], "live display");
     drop(input);
     assert!(child.wait().unwrap().success());
 }

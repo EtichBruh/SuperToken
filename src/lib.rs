@@ -74,7 +74,9 @@ const CONTROLS: &[&str] = &[
     "find",
     "use",
     "leave",
-    "remember",
+    "session",
+    "project",
+    "global",
     "capture",
     "expand",
     "help",
@@ -89,7 +91,8 @@ workspace | groups | list [group] | find QUERY | preview REQUEST
 Dictionary: ~/.supertoken/dictionary.toml, then .supertoken.toml in the root
 Optional group prefix, e.g. git changed main or pwsh read ./file 1 5.
 CLI only: write FILE TEMPLATE [NAME] (create new) | mcp (stdio)
-MCP session: use GROUP... | leave GROUP... | remember GROUP WORD VALUE
+Define: project|global|session GROUP WORD VALUE (session requires MCP)
+MCP session: use GROUP... | leave GROUP...
 MCP clipboard: capture WORD REQUEST (save exact output in the text group)
 Inline text: expand TEXT with @word references and @@ for a literal at sign
 Arguments: fill VERB ARGS expands text inside slots, e.g. fill match engine @term
@@ -105,17 +108,24 @@ struct Vocabulary {
 }
 
 impl Vocabulary {
-    fn load(config: &Path) -> Result<Self> {
+    fn source(config: &Path) -> Result<String> {
         let label = config.display();
         match fs::symlink_metadata(config) {
             Ok(meta) if meta.is_file() && meta.len() <= 1024 * 1024 => {
-                let source = fs::read_to_string(config).map_err(|e| format!("{label}: {e}"))?;
-                toml::from_str(&source).map_err(|e| format!("{label}: {e}"))
+                fs::read_to_string(config).map_err(|e| format!("{label}: {e}"))
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
             Err(e) => Err(format!("{label}: {e}")),
             _ => Err(format!("expected a regular file up to 1 MiB: {label}")),
         }
+    }
+
+    fn remove_shadowed(&mut self, higher: &Self) {
+        self.aliases.retain(|k, _| !higher.aliases.contains_key(k));
+        self.paths.retain(|k, _| !higher.paths.contains_key(k));
+        self.text.retain(|k, _| !higher.text.contains_key(k));
+        self.boilerplate
+            .retain(|k, _| !higher.boilerplate.contains_key(k));
     }
 
     fn merge(&mut self, entries: &Self) -> Result<()> {
@@ -178,6 +188,9 @@ fn identifier(s: &str) -> bool {
 
 pub struct Session {
     root: PathBuf,
+    dictionary: Option<PathBuf>,
+    sources: [String; 2],
+    memory: Vocabulary,
     vocab: Vocabulary,
     active: BTreeSet<String>,
 }
@@ -197,24 +210,53 @@ impl Session {
         if !root.is_dir() {
             return Err("root must be a directory".into());
         }
+        let mut session = Self {
+            root,
+            dictionary: dictionary.map(Path::to_owned),
+            sources: Default::default(),
+            memory: Vocabulary::default(),
+            vocab: Vocabulary::default(),
+            active: GROUPS.into_iter().map(String::from).collect(),
+        };
+        session.sources = session.read_sources()?;
+        session.vocab = session.combine(&session.sources)?;
+        Ok(session)
+    }
+
+    fn read_sources(&self) -> Result<[String; 2]> {
+        let project = Vocabulary::source(&self.root.join(".supertoken.toml"))?;
+        let global = self
+            .dictionary
+            .as_deref()
+            .map(Vocabulary::source)
+            .transpose()?
+            .unwrap_or_default();
+        Ok([project, global])
+    }
+
+    pub fn refresh(&mut self) -> Result<()> {
+        let sources = self.read_sources()?;
+        if sources != self.sources {
+            self.vocab = self.combine(&sources)?;
+            self.sources = sources;
+        }
+        Ok(())
+    }
+
+    fn combine(&self, sources: &[String; 2]) -> Result<Vocabulary> {
         let standard: Vocabulary = toml::from_str(include_str!("../packs/standard.toml"))
             .map_err(|e| format!("standard vocabulary: {e}"))?;
         let mut vocab = Vocabulary::default();
-        let config = root.join(".supertoken.toml");
-        let project = Vocabulary::load(&config)?;
-        if let Some(file) = dictionary {
+        let config = self.root.join(".supertoken.toml");
+        let project: Vocabulary =
+            toml::from_str(&sources[0]).map_err(|e| format!("{}: {e}", config.display()))?;
+        if let Some(file) = &self.dictionary {
+            let user: Vocabulary =
+                toml::from_str(&sources[1]).map_err(|e| format!("{}: {e}", file.display()))?;
             vocab
-                .merge(&Vocabulary::load(file)?)
+                .merge(&user)
                 .map_err(|e| format!("{}: {e}", file.display()))?;
-            // Only a project word of the same kind can replace a user word.
-            vocab
-                .aliases
-                .retain(|k, _| !project.aliases.contains_key(k));
-            vocab.paths.retain(|k, _| !project.paths.contains_key(k));
-            vocab.text.retain(|k, _| !project.text.contains_key(k));
-            vocab
-                .boilerplate
-                .retain(|k, _| !project.boilerplate.contains_key(k));
+            vocab.remove_shadowed(&project);
         }
         vocab
             .merge(&project)
@@ -222,11 +264,87 @@ impl Session {
         vocab
             .merge(&standard)
             .map_err(|e| format!("reserved standard vocabulary: {e}"))?;
-        Ok(Self {
-            root,
-            vocab,
-            active: GROUPS.into_iter().map(String::from).collect(),
-        })
+        vocab.remove_shadowed(&self.memory);
+        vocab
+            .merge(&self.memory)
+            .map_err(|e| format!("session conflict: {e}"))?;
+        Ok(vocab)
+    }
+
+    fn define(&mut self, scope: &str, group: &str, key: &str, value: &str) -> Result<()> {
+        self.enabled(group)?;
+        if scope == "session" {
+            self.vocab.add(group, key, value)?;
+            return self.memory.add(group, key, value);
+        }
+        Vocabulary::default().add(group, key, value)?;
+        let (index, path) = if scope == "project" {
+            (0, self.root.join(".supertoken.toml"))
+        } else {
+            (
+                1,
+                self.dictionary
+                    .clone()
+                    .ok_or("global dictionary disabled")?,
+            )
+        };
+        let mut sources = self.sources.clone();
+        let mut doc = sources[index]
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| e.to_string())?;
+        if !doc.contains_key(group) {
+            doc[group] = toml_edit::Item::Table(toml_edit::Table::new());
+        }
+        let table = doc[group].as_table_like_mut().ok_or("expected a table")?;
+        if table.contains_key(key) {
+            return Err(format!("{key} already exists in {scope}"));
+        }
+        table.insert(key, toml_edit::value(value));
+        let rendered = doc.to_string();
+        sources[index] = if sources[index].contains("\r\n") {
+            rendered.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            rendered
+        };
+        if sources[index].len() > 1024 * 1024 {
+            return Err("dictionary exceeds 1 MiB".into());
+        }
+        let vocab = self.combine(&sources)?;
+        self.save(&path, &sources[index])?;
+        self.sources = sources;
+        self.vocab = vocab;
+        Ok(())
+    }
+
+    fn save(&self, path: &Path, contents: &str) -> Result<()> {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        // A sibling lock file serializes writers and doubles as the atomic replacement.
+        let mut name = path.as_os_str().to_owned();
+        name.push(".lock");
+        let lock = PathBuf::from(name);
+        let mut file =
+            fs::File::create_new(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
+        let result = (|| {
+            if let Ok(meta) = fs::metadata(path) {
+                file.set_permissions(meta.permissions())
+                    .map_err(|e| e.to_string())?;
+            }
+            file.write_all(contents.as_bytes())
+                .map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+            if self.read_sources()? != self.sources {
+                return Err("dictionary changed, retry".into());
+            }
+            fs::rename(&lock, path).map_err(|e| e.to_string())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(lock);
+        }
+        result
     }
 
     pub fn root(&self) -> &Path {
@@ -331,9 +449,9 @@ impl Session {
             ["list", group] => self.catalog(Some(group), "")?,
             ["find", terms @ ..] if !terms.is_empty() => self.catalog(None, &terms.join(" "))?,
             ["preview", rest @ ..] => self.resolve(rest)?.preview(),
-            ["use" | "leave" | "remember" | "capture", ..] if !persistent => {
+            ["use" | "leave" | "session" | "capture", ..] if !persistent => {
                 return Err(
-                    "session change requires MCP. For CLI persistence edit .supertoken.toml".into(),
+                    "session change requires MCP. Use project or global from the CLI".into(),
                 );
             }
             [verb @ ("use" | "leave"), groups @ ..] if !groups.is_empty() => {
@@ -349,10 +467,14 @@ impl Session {
                 }
                 format!("{verb} {}", groups.join(" "))
             }
-            ["remember", group, key, rest @ ..] if !rest.is_empty() => {
-                self.enabled(group)?;
-                self.vocab.add(group, key, &rest.join(" "))?;
-                format!("saved {group} {key} in session")
+            [
+                scope @ ("session" | "project" | "global"),
+                group,
+                key,
+                rest @ ..,
+            ] if !rest.is_empty() => {
+                self.define(scope, group, key, &rest.join(" "))?;
+                format!("saved {group} {key} in {scope}")
             }
             _ => return self.resolve(words),
         };
