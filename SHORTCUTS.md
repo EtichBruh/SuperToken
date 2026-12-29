@@ -13,6 +13,9 @@ Run `.\st` from this folder, or `..\st --root ..` from `src`. The executable is 
 | `status`, `log [count]` | git status --short --branch and git log --oneline, default 10 commits |
 | `changed ref [path]`, `stat ref [path]`, `diff ref [path]` | git diff ref...HEAD with --name-only, --stat or patch output |
 | `work [path]`, `staged [path]` | git diff against the index or git diff --cached |
+| `inspect root`, `inspect remotes`, `inspect files` | Git checkout root, remote names or tracked paths |
+| `inspect check [path]`, `inspect stat [path]` | Check staged whitespace or summarize staged changes |
+| `inspect ignored PATH...`, `inspect grep TEXT` | Explain ignored paths or list staged filenames containing literal text, ignoring case |
 | `record Name`, `struct Name`, `rstest name` | Render a C# record, Rust struct or Rust test |
 | `write FILE WORD [NAME]` | CLI only, create a new file from a snippet |
 | `expand TEXT` | Insert text entries with @word, escape with @@ |
@@ -21,6 +24,8 @@ Run `.\st` from this folder, or `..\st --root ..` from `src`. The executable is 
 | MCP tool `display` | Present a snippet or expanded text inline when supported |
 | `use GROUP`, `leave GROUP` | Enable or disable groups in the current MCP process |
 | `remember GROUP WORD VALUE`, `capture WORD REQUEST` | Define a session word or snapshot output into the MCP text group |
+
+The [optional global dictionary](packs/global.toml) adds `last`, `recent`, `tracked`, `reporoot`, `remotes`, `ignored PATH...`, `indexcheck`, `indexstat`, `indexfind TEXT`, `mainfiles`, `mainstat`, `maindiff`, `readme`, `instructions` and `releaseflow`. Use `list text` for command snippets. For example, `verifyrust` prints the offline build command. See [installation](README.md#global-and-project-dictionaries).
 
 Root project aliases are `intro` for `read plan 1 8`, `recent` for `log 5` (requires a checkout), `module NAME` for a Rust module and `about` for a description. Run `list paths` to see filenames. In the demo, `changes` binds `changed main`, `showplayer` binds `read player`, and `interface NAME` renders a C# interface.
 

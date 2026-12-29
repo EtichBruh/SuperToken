@@ -95,6 +95,42 @@ pub(crate) fn operation(session: &Session, verb: &str, args: &[&str]) -> Result<
     };
     match verb {
         "status" if args.is_empty() => Ok(git(vec!["status", "--short", "--branch"])),
+        "inspect" => match args {
+            ["root"] => Ok(git(vec!["rev-parse", "--show-toplevel"])),
+            ["remotes"] => Ok(git(vec!["remote"])),
+            ["files"] => Ok(git(vec!["ls-files"])),
+            [mode @ ("check" | "stat"), rest @ ..] if rest.len() <= 1 => {
+                let mut v = vec![
+                    "diff".into(),
+                    "--no-ext-diff".into(),
+                    "--no-textconv".into(),
+                    "--cached".into(),
+                    format!("--{mode}"),
+                    "--".into(),
+                ];
+                if let [path] = rest {
+                    v.push(target(path)?);
+                }
+                Ok(Git(v))
+            }
+            ["ignored", paths @ ..] if !paths.is_empty() => {
+                let mut v = vec!["check-ignore".into(), "-v".into(), "--".into()];
+                for path in paths {
+                    v.push(target(path)?);
+                }
+                Ok(Git(v))
+            }
+            ["grep", terms @ ..] if !terms.is_empty() => Ok(git(vec![
+                "grep",
+                "--cached",
+                "-IilF",
+                "-e",
+                &terms.join(" "),
+                "--",
+                ".",
+            ])),
+            _ => Err(bad()),
+        },
         "log" if args.len() <= 1 => Ok(git(vec![
             "log",
             "--oneline",
@@ -203,10 +239,13 @@ pub fn run(root: &Path, plan: Plan) -> Result<Output> {
                     cmd.env_remove(key);
                 }
             }
+            // check-ignore rejects literal pathspec magic and already takes filenames.
+            if args.first().is_none_or(|arg| arg != "check-ignore") {
+                cmd.arg("--literal-pathspecs");
+            }
             cmd.args([
                 "--no-pager",
                 "--no-optional-locks",
-                "--literal-pathspecs",
                 "-c",
                 "core.fsmonitor=false",
             ])

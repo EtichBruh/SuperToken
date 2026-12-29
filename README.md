@@ -4,6 +4,10 @@ Local Rust tool for short, composable requests in PowerShell and Codex. The same
 
 ## Try it now
 
+For Windows x64, download `SuperToken-windows-x64.zip` and its `.sha256` file from GitHub Releases. Compare `(Get-FileHash .\SuperToken-windows-x64.zip).Hash` with the checksum, then extract the ZIP. Run `.\st.exe list` in the extracted folder or `.\st.exe --root C:\path\to\project status` for a checkout. The project examples below use the source checkout and demo.
+
+The [release workflow](.github/workflows/release.yml) tests and packages each branch or tag push except deletions. The default branch produces regular releases. Other refs produce prereleases. Each successful run uses a separate `build-<run-id>-<attempt>` tag at the pushed commit. The publishing job needs permission to write repository contents.
+
 First [build the tool and demo](#build-a-fresh-checkout). Then try these commands in PowerShell 7 from the project root.
 
 ```powershell
@@ -47,7 +51,19 @@ The working directory is the workspace unless you pass `--root DIR` before the r
 
 Here `changes` expands to `changed main` and `player` supplies the path. Git runs again on each call. The three-dot comparison covers committed changes from the merge base to HEAD. Use `work` and `staged` for uncommitted changes. A successful empty diff has no CLI output.
 
-### Project vocabulary
+### Global and project dictionaries
+
+The CLI and MCP server both load `~/.supertoken/dictionary.toml` for the current user. To install the [starter dictionary](packs/global.toml) once, run this from the checkout or extracted ZIP.
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME/.supertoken" | Out-Null
+[IO.File]::Copy((Resolve-Path .\packs\global.toml).Path, "$HOME/.supertoken/dictionary.toml", $false)
+.\st list aliases
+```
+
+The copy refuses to overwrite an existing dictionary. Merge new entries by hand if needed. Try `last`, `indexstat`, `indexcheck`, `tracked` or `readme 1 5`. Entries under `[text]` such as `stagefiles` return literal command text for review. Keep private data out of shared dictionaries.
+
+Project entries override global entries of the same name and group. Built-in names stay reserved and collisions across groups are errors. Paths resolve in the active workspace. Set `SUPERTOKEN_DICTIONARY` to an alternate file or an empty string to disable the user layer. Each file must be a regular file up to 1 MiB. Restart existing MCP processes after edits.
 
 Create `.supertoken.toml` in the selected root, or see [this project's configuration](.supertoken.toml). All sections are optional.
 
@@ -113,7 +129,7 @@ names player
 
 The call after `leave paths` should fail. `capture` stores a successful request's output without returning the full body to the model. `remember` defines a path, alias, text or boilerplate entry by value. Session changes live only for that server process. Use a separate process per workspace. MCP has no file creation operation. Requests are limited to 8 KiB and displayed output to 64 KiB. Capture rejects larger values or warnings. The `expand` command accepts multiline content and preserves spacing. To insert text in a typed argument use `remember text term Level` followed by `fill match player @term`. Each expanded value stays in its original argument slot.
 
-Run `node experiments/desktop-smoke.mjs` as the installing Windows user to verify both registered tools in two ephemeral Codex app-server threads. This calls tools directly and never starts a model turn.
+Run `node experiments/desktop-smoke.mjs` as the installing Windows user to verify both registered tools in two ephemeral Codex app-server threads. Add `--global` to test the starter dictionary in both checkouts. This calls tools directly and never starts a model turn.
 
 ### Scope
 

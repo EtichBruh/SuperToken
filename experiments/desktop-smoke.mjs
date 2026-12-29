@@ -51,6 +51,11 @@ try {
         }
         const workspace=await call('workspace');
         assert.equal(resolve(workspace.replace(/^\\\\\?\\/,'')).toLowerCase(),cwd.toLowerCase());
+        if (process.argv.includes('--global')) {
+            assert.match(await call('preview indexcheck'), /--check/);
+            assert.equal(await call('last'), await call('log 1'));
+            assert.equal(await call('stagefiles','display'), 'git add --');
+        }
         if (demo) {
             assert.equal(await call('changed main player'),'Player.cs');
             sample.read = await call('read player 1 1');

@@ -7,6 +7,10 @@ fn stdio_client_can_discover_and_reuse_words() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("some source.txt"), "alpha\nbeta\n").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_st"))
+        .env(
+            "SUPERTOKEN_DICTIONARY",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/packs/global.toml"),
+        )
         .arg("--root")
         .arg(dir.path())
         .arg("mcp")
@@ -88,6 +92,11 @@ fn stdio_client_can_discover_and_reuse_words() {
             .to_owned()
     };
     assert!(call("find git changed", false).contains("merge base"));
+    assert!(call("preview indexcheck", false).contains("--check"));
+    assert_eq!(call("stagefiles", false), "git add --");
+    call("leave git", false);
+    call("preview tracked", true);
+    call("use git", false);
     assert_eq!(
         call("workspace", false),
         dir.path().canonicalize().unwrap().display().to_string()

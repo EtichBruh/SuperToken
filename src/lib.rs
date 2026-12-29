@@ -1,4 +1,4 @@
-//! One immutable project vocabulary with optional session-local additions.
+//! Shared, user and project vocabulary with optional session-local additions.
 mod actions;
 pub use actions::{Output, Plan, run, write_new};
 
@@ -41,6 +41,11 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
     ("git", "work", "[path]               unstaged patch"),
     ("git", "staged", "[path]               staged patch"),
     (
+        "git",
+        "inspect",
+        "root | remotes | files | check | stat | ignored PATH... | grep TEXT",
+    ),
+    (
         "pwsh",
         "files",
         "[path]               list immediate children",
@@ -81,6 +86,7 @@ const CONTROLS: &[&str] = &[
 ];
 const HELP: &str = "st [--root DIR] [preview] WORD [ARGS...]
 workspace | groups | list [group] | find QUERY | preview REQUEST
+Dictionary: ~/.supertoken/dictionary.toml, then .supertoken.toml in the root
 Optional group prefix, e.g. git changed main or pwsh read ./file 1 5.
 CLI only: write FILE TEMPLATE [NAME] (create new) | mcp (stdio)
 MCP session: use GROUP... | leave GROUP... | remember GROUP WORD VALUE
@@ -99,6 +105,30 @@ struct Vocabulary {
 }
 
 impl Vocabulary {
+    fn load(config: &Path) -> Result<Self> {
+        let label = config.display();
+        match fs::symlink_metadata(config) {
+            Ok(meta) if meta.is_file() && meta.len() <= 1024 * 1024 => {
+                let source = fs::read_to_string(config).map_err(|e| format!("{label}: {e}"))?;
+                toml::from_str(&source).map_err(|e| format!("{label}: {e}"))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{label}: {e}")),
+            _ => Err(format!("expected a regular file up to 1 MiB: {label}")),
+        }
+    }
+
+    fn merge(&mut self, entries: &Self) -> Result<()> {
+        for group in GROUPS {
+            if let Some(words) = entries.group(group) {
+                for (word, value) in words {
+                    self.add(group, word, value)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn group(&self, name: &str) -> Option<&Words> {
         match name {
             "paths" => Some(&self.paths),
@@ -154,30 +184,44 @@ pub struct Session {
 
 impl Session {
     pub fn open(root: &Path) -> Result<Self> {
+        let dictionary = match std::env::var_os("SUPERTOKEN_DICTIONARY") {
+            Some(p) if p.is_empty() => None,
+            Some(p) => Some(PathBuf::from(p)),
+            None => std::env::home_dir().map(|p| p.join(".supertoken/dictionary.toml")),
+        };
+        Self::open_with_dictionary(root, dictionary.as_deref())
+    }
+
+    pub fn open_with_dictionary(root: &Path, dictionary: Option<&Path>) -> Result<Self> {
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         if !root.is_dir() {
             return Err("root must be a directory".into());
         }
+        let standard: Vocabulary = toml::from_str(include_str!("../packs/standard.toml"))
+            .map_err(|e| format!("standard vocabulary: {e}"))?;
         let mut vocab = Vocabulary::default();
         let config = root.join(".supertoken.toml");
-        let project = match fs::symlink_metadata(&config) {
-            Ok(meta) if meta.is_file() && meta.len() <= 1024 * 1024 => {
-                fs::read_to_string(&config).map_err(|e| e.to_string())?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            _ => return Err("expected a regular .supertoken.toml up to 1 MiB".into()),
-        };
-        for source in [include_str!("../packs/standard.toml"), &project] {
-            let entries: Vocabulary =
-                toml::from_str(source).map_err(|e| format!("vocabulary: {e}"))?;
-            for group in GROUPS {
-                if let Some(words) = entries.group(group) {
-                    for (word, value) in words {
-                        vocab.add(group, word, value)?;
-                    }
-                }
-            }
+        let project = Vocabulary::load(&config)?;
+        if let Some(file) = dictionary {
+            vocab
+                .merge(&Vocabulary::load(file)?)
+                .map_err(|e| format!("{}: {e}", file.display()))?;
+            // Only a project word of the same kind can replace a user word.
+            vocab
+                .aliases
+                .retain(|k, _| !project.aliases.contains_key(k));
+            vocab.paths.retain(|k, _| !project.paths.contains_key(k));
+            vocab.text.retain(|k, _| !project.text.contains_key(k));
+            vocab
+                .boilerplate
+                .retain(|k, _| !project.boilerplate.contains_key(k));
         }
+        vocab
+            .merge(&project)
+            .map_err(|e| format!("{}: {e}", config.display()))?;
+        vocab
+            .merge(&standard)
+            .map_err(|e| format!("reserved standard vocabulary: {e}"))?;
         Ok(Self {
             root,
             vocab,

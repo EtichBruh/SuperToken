@@ -27,7 +27,12 @@ notice = "exact  text\n"
 }
 
 fn cli(root: &Path, args: &[&str]) -> Output {
+    cli_with_dictionary(root, args, Path::new(""))
+}
+
+fn cli_with_dictionary(root: &Path, args: &[&str], dictionary: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_st"))
+        .env("SUPERTOKEN_DICTIONARY", dictionary)
         .current_dir(root)
         .args(args)
         .output()
@@ -71,7 +76,7 @@ fn exact_snippets_and_create_only() {
 #[test]
 fn fill_keeps_each_argument_in_its_original_slot() {
     let dir = fixture();
-    let mut s = Session::open(dir.path()).unwrap();
+    let mut s = Session::open_with_dictionary(dir.path(), None).unwrap();
     for (name, value) in [
         ("branch", "main"),
         ("kind", "Player"),
@@ -97,7 +102,7 @@ fn fill_keeps_each_argument_in_its_original_slot() {
 #[test]
 fn text_expands_once_only_on_request() {
     let dir = fixture();
-    let mut session = Session::open(dir.path()).unwrap();
+    let mut session = Session::open_with_dictionary(dir.path(), None).unwrap();
     session
         .request(&["remember", "text", "literal", "@notice"], true)
         .unwrap();
@@ -115,7 +120,7 @@ fn text_expands_once_only_on_request() {
 #[test]
 fn deterministic_bindings_and_invalid_requests() {
     let dir = fixture();
-    let mut s = Session::open(dir.path()).unwrap();
+    let mut s = Session::open_with_dictionary(dir.path(), None).unwrap();
     let expected = s.resolve(&["changed", "main", "player"]).unwrap();
     assert_eq!(
         expected,
@@ -135,6 +140,9 @@ fn deterministic_bindings_and_invalid_requests() {
         "model A-B",
         "pwsh diff main",
         "nope",
+        "inspect ignored ../outside",
+        "inspect stat --cached extra",
+        "inspect push",
     ] {
         assert!(
             s.resolve(&line.split_whitespace().collect::<Vec<_>>())
@@ -153,6 +161,49 @@ fn deterministic_bindings_and_invalid_requests() {
 }
 
 #[test]
+fn global_dictionary_layers_are_scoped_and_validated() {
+    let user = tempdir().unwrap();
+    let file = user.path().join("dictionary.toml");
+    let project = fixture();
+    let other = tempdir().unwrap();
+    let here = |args: &[&str]| cli_with_dictionary(project.path(), args, &file);
+    assert!(here(&["notice"]).status.success());
+    fs::write(
+        &file,
+        r#"
+[aliases]
+history = "log 2"
+[paths]
+manual = "README.md"
+[text]
+notice = "user"
+[boilerplate]
+hello = "Hello {{name}}"
+"#,
+    )
+    .unwrap();
+    assert_eq!(ok(here(&["notice"])), "exact  text\n");
+    assert_eq!(
+        ok(cli_with_dictionary(other.path(), &["notice"], &file)),
+        "user"
+    );
+    assert_eq!(ok(here(&["hello", "World"])), "Hello World");
+    assert!(ok(here(&["preview", "read", "manual"])).contains("README.md"));
+    assert!(ok(here(&["list", "aliases"])).contains("history log 2"));
+    assert!(!cli(project.path(), &["history"]).status.success());
+    for bad in [
+        "[aliases]\nnotice='log 1'",
+        "[aliases]\nx='git push'",
+        "[text]\nstatus='shadow'",
+        "[text]\nrecord='shadow'",
+        "invalid",
+    ] {
+        fs::write(&file, bad).unwrap();
+        assert!(!here(&["list"]).status.success(), "{bad}");
+    }
+}
+
+#[test]
 fn rejects_broken_manifests() {
     let dir = fixture();
     for config in [
@@ -164,7 +215,10 @@ fn rejects_broken_manifests() {
         "[text]\na='x'\n[paths]\na='y'",
     ] {
         fs::write(dir.path().join(".supertoken.toml"), config).unwrap();
-        assert!(Session::open(dir.path()).is_err(), "{config}");
+        assert!(
+            Session::open_with_dictionary(dir.path(), None).is_err(),
+            "{config}"
+        );
     }
 }
 
@@ -252,6 +306,34 @@ fn git_matches_native_for_twelve_variants_and_live_changes() {
     );
     git(&["add", "World Map.cs"]);
     assert_eq!(ok(cli(dir, &["staged"])), git(&["diff", "--cached"]));
+    fs::write(dir.join(".gitignore"), "private.tmp\n").unwrap();
+    let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/global.toml");
+    let global = |args: &[&str]| ok(cli_with_dictionary(dir, args, &pack));
+    for (words, native) in [
+        ("last", "log --oneline -n 1"),
+        ("recent", "log --oneline -n 5"),
+        ("tracked", "ls-files"),
+        ("remotes", "remote"),
+        ("reporoot", "rev-parse --show-toplevel"),
+        ("ignored private.tmp", "check-ignore -v -- private.tmp"),
+        ("indexstat", "diff --cached --stat"),
+        ("indexcheck", "diff --cached --check"),
+        ("indexfind edited", "grep --cached -IilF -e edited -- ."),
+        ("mainfiles", "diff --name-only main...HEAD"),
+        ("mainstat", "diff --stat main...HEAD"),
+        ("maindiff", "diff main...HEAD"),
+    ] {
+        let native: Vec<_> = native.split_whitespace().collect();
+        assert_eq!(
+            global(&words.split_whitespace().collect::<Vec<_>>()),
+            git(&native),
+            "{words}"
+        );
+    }
+    assert_eq!(
+        global(&["indexstat", "world"]),
+        git(&["diff", "--cached", "--stat", "--", "World Map.cs"])
+    );
     git(&["commit", "-m", "next"]);
     assert_eq!(ok(cli(dir, &["changed", "dev", "world"])), "World Map.cs\n");
     assert_eq!(cli(dir, &["diff", "missing"]).status.code(), Some(128));

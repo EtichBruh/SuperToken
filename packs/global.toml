@@ -1,0 +1,35 @@
+# Copy to ~/.supertoken/dictionary.toml. Paths resolve in the active workspace.
+[aliases]
+last = "log 1"
+recent = "log 5"
+tracked = "inspect files"
+reporoot = "inspect root"
+remotes = "inspect remotes"
+ignored = "inspect ignored"
+indexcheck = "inspect check"
+indexstat = "inspect stat"
+indexfind = "inspect grep"
+mainfiles = "changed main"
+mainstat = "stat main"
+maindiff = "diff main"
+readme = "read README.md"
+instructions = "read AGENTS.md"
+releaseflow = "read .github/workflows/release.yml"
+
+# Literal command snippets for review. SuperToken never executes these.
+[text]
+initmain = "git init -b main"
+stagefiles = "git add --"
+commitmsg = "git commit -m"
+remoteurls = "git remote -v"
+indexpattern = "git grep --cached -Il -i -E"
+workcheck = "git diff --check"
+branchname = "git branch --show-current"
+sha256 = "Get-FileHash -Algorithm SHA256"
+lintflow = "actionlint .github/workflows/release.yml"
+verifyrust = '.\build.ps1 -Test -Offline'
+lintrust = "cargo clippy --locked --offline --all-targets --release -- -D warnings"
+formatrust = "cargo fmt --all -- --check"
+stdemo = '.\st --root target/demo changed main player'
+staliases = '.\st --root target/demo list aliases'
+stsmoke = 'node .\experiments\desktop-smoke.mjs --global'
