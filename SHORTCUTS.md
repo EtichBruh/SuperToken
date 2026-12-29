@@ -28,7 +28,21 @@ Run `.\st` from this folder, or `..\st --root ..` from `src`. The executable is 
 
 The [optional global dictionary](packs/global.toml) adds `last`, `recent`, `tracked`, `reporoot`, `remotes`, `ignored PATH...`, `indexcheck`, `indexstat`, `indexfind TEXT`, `mainfiles`, `mainstat`, `maindiff`, `readme`, `instructions` and `releaseflow`. Use `list text` for command snippets. For example, `verifyrust` prints the offline build command. See [installation](README.md#global-and-project-dictionaries).
 
-Root project aliases are `intro` for `read plan 1 8`, `recent` for `log 5` (requires a checkout), `module NAME` for a Rust module and `about` for a description. Run `list paths` to see filenames. In the demo, `changes` binds `changed main`, `showplayer` binds `read player`, and `interface NAME` renders a C# interface.
+### Working on SuperToken
+
+Run `list paths` for filenames or `read vocab 1 80` for the shared dictionary. These shortcuts work without a global pack.
+
+| Request | Purpose |
+|---|---|
+| `corefn refresh`, `serverfn display`, `actionfn run` | Locate Rust functions. Omit the name to list matches. |
+| `coregrep Vocabulary`, `servergrep capture` | Search the resolver or MCP server for literal text. |
+| `cases scoped`, `mcpcalls` | Find local test functions or MCP test calls. |
+| `srcdiff`, `testdiff`, `vocabdiff` | Review unstaged source, test or dictionary changes. |
+| `stagedsrc`, `stagedtests`, `indexstat`, `indexcheck` | Review staged patches, summarize changes or check whitespace. |
+| `clicase notice_roundtrip`, `module NAME` | Render a test using the helpers in `tests/local.rs` or a Rust module. |
+| `guide 1 10`, `intro`, `recent`, `about` | Read this guide, the plan opening, five commits or the project description. |
+
+In the demo, `changes` binds `changed main`, `showplayer` binds `read player`, and `interface NAME` renders a C# interface.
 
 Rebuild and test with `.\build.ps1 -Test -Offline` using the warmed cache. From a fresh shell in this folder, read the latest test log with
 

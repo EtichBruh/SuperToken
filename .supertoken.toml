@@ -5,10 +5,40 @@ arch = "ARCHITECTURE.md"
 engine = "src/lib.rs"
 manifest = "Cargo.toml"
 source = "src"
+server = "src/mcp.rs"
+cli = "src/main.rs"
+actions = "src/actions.rs"
+tests = "tests"
+localtests = "tests/local.rs"
+mcptests = "tests/mcp.rs"
+vocab = ".supertoken.toml"
+standard = "packs/standard.toml"
+starter = "packs/global.toml"
+skill = "skills/supertoken/SKILL.md"
+smoke = "experiments/desktop-smoke.mjs"
+shortcuts = "SHORTCUTS.md"
+build = "build.ps1"
+workflow = ".github/workflows/release.yml"
+view = "ui/result.html"
 
 [aliases]
 recent = "log 5"
 intro = "read plan 1 8"
+corefn = "match engine fn"
+serverfn = "match server fn"
+actionfn = "match actions fn"
+cases = "match localtests fn"
+mcpcalls = "match mcptests call("
+coregrep = "match engine"
+servergrep = "match server"
+srcdiff = "work source"
+testdiff = "work tests"
+vocabdiff = "work vocab"
+stagedsrc = "staged source"
+stagedtests = "staged tests"
+indexcheck = "inspect check"
+indexstat = "inspect stat"
+guide = "read shortcuts"
 
 [text]
 about = "SuperToken expands short, scoped requests into local operations or reusable text."
@@ -21,3 +51,11 @@ mod tests {
     use super::*;
 }
 """
+clicase = '''
+#[test]
+fn {{name}}() {
+    let dir = fixture();
+    let output = ok(cli(dir.path(), &["notice"]));
+    assert_eq!(output, "exact  text\n");
+}
+'''
