@@ -131,6 +131,9 @@ fn stdio_client_can_discover_and_reuse_words() {
         dir.path().canonicalize().unwrap().display().to_string()
     );
     call("session text query alpha", false);
+    assert_eq!(call("fmt query={query}", false), "query=alpha");
+    std::fs::write(dir.path().join("spacing.txt"), "one  two").unwrap();
+    assert_eq!(call("match spacing.txt \"one  two\"", false), "1: one  two");
     assert_eq!(
         call("expand One  @query\n  @query and @@ok", false),
         "One  alpha\n  alpha and @ok"

@@ -4,6 +4,13 @@ Use `@st` at the start of a Codex shell request or a patch addition. The plugin 
 
 ## Install or update
 
+Download the ZIP and its matching checksum. In PowerShell, verify them before extraction.
+
+```powershell
+$zip = "SuperToken-hooks-windows-x64.zip"
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne (Get-Content "$zip.sha256" -Raw).Split(' ')[0]) { throw 'Checksum mismatch' }
+```
+
 1. Extract the **hooks** release ZIP into a stable directory. Alternatively, with Rust and PowerShell 7 at the repository root, run `.\package-plugin.ps1`. The script tests the standard CLI and MCP-free plugin, checks the Windows launcher, and creates `target/SuperToken-hooks-windows-x64.zip`. Use `-Offline` with cached dependencies.
 2. With the Codex CLI installed, register the folder containing `.agents` and `plugins`. Substitute the extracted directory for `$PWD/codex` if using the ZIP. On upgrade, refresh the files in the registered marketplace and rerun the second command.
 
@@ -17,6 +24,8 @@ Use `@st` at the start of a Codex shell request or a patch addition. The plugin 
 5. If switching from MCP, disable the separate SuperToken server after testing the plugin. Existing MCP session words remain in the old process. Project and global dictionaries are shared. To uninstall the plugin use `codex plugin remove supertoken-hooks@supertoken-local`.
 
 ## Requests to try
+
+Use `@st fmt echo {myString}` or `@st $"echo {myString}"` to produce text. A patch addition such as `+@st fmt // Owner: {owner}` inserts the rendered line. Slots cannot run commands. See [interpolation](README.md#interpolate-words-into-text-and-edits).
 
 | Codex shell input | Effect |
 |---|---|
@@ -79,13 +88,13 @@ Try the [checkout exercise](examples/typed-ids/) for a complete example.
 
 ### State and privacy
 
-The [SQLite store](src/storage.rs) lives at `%TEMP%\supertoken-sessions-v1.sqlite3` on Windows. Set `SUPERTOKEN_SESSION_DIR` to an existing absolute directory for isolation, consistently for the hook and tool. Each session is keyed by Codex session ID and canonical working directory. Work in the same directory for shell requests and patches that share captures. Concurrent requests use a transaction. The hook reads session state for patches, while the CLI writes it.
+The [SQLite store](src/storage.rs) lives at `%TEMP%\supertoken-sessions-v1.sqlite3` on Windows. Set `SUPERTOKEN_SESSION_DIR` to an existing absolute directory for isolation, consistently for the hook and tool. Each session is keyed by Codex session ID and canonical working directory. Work in the same directory for shell requests and patches that share captures. An OS lock protects each session and workspace. Independent sessions can execute Git and PowerShell concurrently. SQLite serializes only short saves. A separate lock protects each dictionary. When the store cannot be created, stateless reads remain available. Existing session restrictions must still be readable. The hook stores proposed edit byte counts separately, without the patch text.
 
 Captures, session vocabulary, active groups, suggestion candidates and counters are stored **unencrypted**. Avoid secrets. State is limited to 2 MiB per session and expires after 24 hours without a successful shell request. Expired entries are removed on the next successful plugin shell transaction. Use `@st session clear` to remove the current entry immediately. The command doesn't change the global or project dictionary.
 
-The pre-hook separately counts seven known Git query shapes, including failed attempts. It stores one byte per session and category under `PLUGIN_DATA/counts` and suggests a shortcut on the third match. Those counters are independent of session suggestions and resets. Stats exclude tool wrappers, hook startup, patches and model output. `display` provides plain text. The optional MCP adapter provides an inline widget. Neither integration can rewrite final chat prose.
+The pre-hook separately counts six known Git query shapes, including failed attempts. It stores one byte per session and category under `PLUGIN_DATA/counts` and suggests a shortcut on the third match. Those counters are independent of session suggestions and resets. Old Git hint files are pruned on session start. Stats separate command input, returned bytes and proposed edit savings. See the [accounting guide](README.md#estimate-saved-tokens). `display` provides plain text. The optional MCP adapter provides an inline widget. Neither integration can rewrite final chat prose.
 
-## Local comparison
+## Historical 0.2.1 comparison
 
 After packaging, run `python -B experiments/plugin_bench.py codex/plugins/supertoken-hooks` with tiktoken, Git and PowerShell 7. The test replays hook events against a temporary project and compares the results with the standard CLI over MCP. It does not measure live model or desktop scheduling time.
 

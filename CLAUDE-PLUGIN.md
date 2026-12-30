@@ -1,8 +1,15 @@
 # SuperToken Hooks for Claude Code on Windows
 
-Use `@st` at the start of a Bash or PowerShell command, or on a line of its own in Write and Edit text. The plugin bundles the same Rust executable as the [Codex plugin](CODEX-PLUGIN.md). It runs without a server, network connection or MCP client. Both plugins can be installed on one machine.
+Require Claude Code 2.1.139 or later for [exec-form hook arguments](https://code.claude.com/docs/en/hooks#exec-form-and-shell-form). Use `@st` at the start of a Bash or PowerShell command, or on a line of its own in Write and Edit text. The plugin bundles the same Rust executable as the [Codex plugin](CODEX-PLUGIN.md). It runs without a server, network connection or MCP client. Both plugins can be installed on one machine.
 
 ## Install or update
+
+Download the ZIP and its matching checksum. In PowerShell, verify them before extraction.
+
+```powershell
+$zip = "SuperToken-claude-hooks-windows-x64.zip"
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne (Get-Content "$zip.sha256" -Raw).Split(' ')[0]) { throw 'Checksum mismatch' }
+```
 
 1. Extract the **claude-hooks** release ZIP into a stable directory. Alternatively, with Rust and PowerShell 7 at the repository root, run `.\package-plugin.ps1`. The executable isn't committed, so installing straight from the GitHub repository won't work.
 2. Register the folder containing `.claude-plugin` and `plugins`. Substitute the extracted directory for `$PWD/claude` if using the ZIP.
@@ -20,6 +27,8 @@ The requests, batches and session commands are the same as [in Codex](CODEX-PLUG
 
 ## Templates in edits
 
+Use `@st fmt Hello {name}` or `@st $"Hello {name}"` on its own line. Values render once. Use `{{` or `}}` for literal braces. See the [request guide](README.md#interpolate-words-into-text-and-edits).
+
 A whole line `@st TEMPLATE NAME` in Write `content` or Edit `new_string` expands before the file changes. Indentation and line endings are kept.
 
 ```text
@@ -27,7 +36,7 @@ A whole line `@st TEMPLATE NAME` in Write `content` or Edit `new_string` expands
 ```
 
 - Use `@@st` for a literal line, for example when documenting SuperToken. An unknown template denies the edit.
-- Lines that also appear in Edit `old_string` are treated as context and stay unchanged.
+- Each occurrence of a marker in Edit `old_string` preserves one matching line in `new_string`. Extra occurrences expand.
 - NotebookEdit isn't covered. The limit is 1 MiB.
 
 ## Permissions
@@ -59,4 +68,4 @@ Templates save the most. In the [typed ID example](examples/typed-ids/), four ma
 | Template edits | Added lines in `apply_patch` | Whole lines in Write and Edit |
 | Query counters | `PLUGIN_DATA/counts` | `CLAUDE_PLUGIN_DATA/counts` |
 
-Session state uses the same [SQLite store and limits](CODEX-PLUGIN.md#state-and-privacy), keyed by session ID and working directory. It is **unencrypted**, so avoid secrets. The hook runs once for each Bash, PowerShell, Write and Edit call, even when no marker is present.
+Session state uses the same [SQLite store and limits](CODEX-PLUGIN.md#state-and-privacy), keyed by a Claude-prefixed session ID and working directory. Recreate any pre-0.3 Claude session words. Shared dictionary files are unchanged. It is **unencrypted**, so avoid secrets. The hook runs once for each Bash, PowerShell, Write and Edit call, even when no marker is present.

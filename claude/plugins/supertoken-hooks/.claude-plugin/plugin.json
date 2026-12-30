@@ -1,6 +1,6 @@
 {
   "name": "supertoken-hooks",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Local @st commands, session clipboard and template expansion in edits for Claude Code on Windows. No MCP required.",
   "author": {
     "name": "SuperToken"

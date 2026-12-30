@@ -4,8 +4,8 @@ use std::io::{Read, Seek, Write};
 use std::path::Path;
 use supertoken::{Plan, Result, Session};
 
-const INTRO: &str = "SuperToken: shell @st WORD ARGS or @st batch WORD WORD. Patch addition +@st TEMPLATE NAME. Escape @@st.";
-const CLAUDE_INTRO: &str = "SuperToken: start a Bash or PowerShell command with @st WORD ARGS or @st batch WORD WORD. In Write content or Edit new_string a whole line @st TEMPLATE NAME expands. Escape @@st.";
+const INTRO: &str = "SuperToken: shell @st WORD ARGS or @st batch WORD WORD. Patch addition +@st TEMPLATE NAME. Interpolate @st fmt {word}. Escape @@st.";
+const CLAUDE_INTRO: &str = "SuperToken: start a Bash or PowerShell command with @st WORD ARGS or @st batch WORD WORD. In Write content or Edit new_string a whole line @st TEMPLATE NAME expands. Interpolate @st fmt {word}. Escape @@st.";
 const MAX_PATCH: usize = 1024 * 1024;
 
 /// Both hosts name a shell tool "Bash". Codex on Windows runs it in PowerShell while
@@ -32,6 +32,11 @@ pub fn stdio(host: Host) -> Result<i32> {
         Host::Claude => "CLAUDE_PLUGIN_DATA",
     };
     let data = std::env::var_os(key).map(std::path::PathBuf::from);
+    if event["hook_event_name"] == "SessionStart"
+        && let Some(root) = data.as_deref()
+    {
+        expire_counts(root);
+    }
     let response = match host {
         Host::Codex => handle(&event, &exe, data.as_deref()),
         Host::Claude => handle_claude(&event, &exe, data.as_deref()),
@@ -83,7 +88,13 @@ fn handle(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
         if !cwd.is_absolute() {
             return Err("expected an absolute workspace".into());
         }
-        patch(&Session::patch_session(cwd, sid)?, cmd)
+        let session = Session::patch_session(cwd, sid)?;
+        let mut counts = [0; 3];
+        let result = patch(&session, cmd, &mut counts)?;
+        if let Some(id) = sid {
+            let _ = session.proposed(id, counts);
+        }
+        Ok(result)
     };
     match rewrite() {
         Ok(command) => json!({"hookSpecificOutput":{"hookEventName":event,
@@ -113,17 +124,21 @@ fn handle_claude(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
         _ => return json!({}),
     };
     let text = input["tool_input"][field].as_str().unwrap_or("");
-    let sid = input["session_id"].as_str();
+    let original = input["session_id"].as_str();
+    let scoped = original
+        .filter(|id| Session::valid_session(id))
+        .map(|id| format!("claude_{id}"));
+    let sid = scoped.as_deref();
     let rewritten = if field == "command" {
         let line = text.trim_start_matches([' ', '\t']);
         if line.starts_with("@@st ") {
             claude_literal(tool, &line[1..]).map(|command| (command, "allow"))
         } else if let Some(request) = line.strip_prefix("@st ") {
             sid.ok_or("missing session id".into())
-                .and_then(|id| claude_shell(tool, request, id, exe))
+                .and_then(|id| host_shell(tool, request, id, exe))
                 .map(|command| (command, decision(request)))
         } else {
-            if let (Some(dir), Some(id)) = (data, sid)
+            if let (Some(dir), Some(id)) = (data, original)
                 && let Some(suggestion) = observe(text, dir, id)
             {
                 return context(event, &suggestion);
@@ -133,11 +148,24 @@ fn handle_claude(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
     } else {
         // Lines already in the replaced text are context, like unchanged patch lines.
         let old = input["tool_input"]["old_string"].as_str().unwrap_or("");
-        let keep: Vec<_> = old.lines().filter(|l| directive(l).is_some()).collect();
-        if !text
-            .lines()
-            .any(|l| directive(l).is_some() && !keep.contains(&l))
-        {
+        let mut keep = std::collections::HashMap::<&str, usize>::new();
+        for line in old.lines().filter(|l| directive(l).is_some()) {
+            *keep.entry(line).or_default() += 1;
+        }
+        let mut expand = std::collections::HashSet::new();
+        for (i, line) in text.lines().enumerate() {
+            if directive(line).is_none() {
+                continue;
+            }
+            if let Some(count) = keep.get_mut(line)
+                && *count > 0
+            {
+                *count -= 1;
+            } else {
+                expand.insert(i);
+            }
+        }
+        if expand.is_empty() {
             return json!({});
         }
         input["cwd"]
@@ -146,7 +174,14 @@ fn handle_claude(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
             .filter(|cwd| cwd.is_absolute())
             .ok_or("expected an absolute workspace".into())
             .and_then(|cwd| Session::patch_session(cwd, sid))
-            .and_then(|session| template_lines(&session, text, &keep))
+            .and_then(|session| {
+                let mut counts = [0; 3];
+                let body = template_lines(&session, text, &expand, &mut counts)?;
+                if let Some(id) = sid {
+                    let _ = session.proposed(id, counts);
+                }
+                Ok(body)
+            })
             .map(|body| (body, "ask"))
             .map_err(|e| format!("{e}. Write @@st for a literal @st line"))
     };
@@ -190,7 +225,7 @@ fn claude_literal(tool: &str, text: &str) -> Result<String> {
     Ok(format!("printf '%s\\n' {}", bash_quote(text)?))
 }
 
-fn claude_shell(tool: &str, request: &str, sid: &str, exe: &Path) -> Result<String> {
+fn host_shell(tool: &str, request: &str, sid: &str, exe: &Path) -> Result<String> {
     let request = check(request, sid)?;
     let path = exe.to_str().ok_or("invalid executable path")?;
     if tool == "PowerShell" {
@@ -257,14 +292,7 @@ fn quote(value: &str) -> Result<String> {
 // Only dispatch typed requests. The hook never runs an action or mutates a dictionary.
 // The sandboxed CLI checks the vocabulary and arguments once at execution time.
 fn shell(request: &str, sid: &str, exe: &Path) -> Result<String> {
-    let request = check(request, sid)?;
-    let path = exe.to_str().ok_or("invalid executable path")?;
-    Ok(format!(
-        "& {} 'plugin' '{}' {}",
-        quote(path)?,
-        sid,
-        quote(request)?
-    ))
+    host_shell("PowerShell", request, sid, exe)
 }
 
 fn check<'a>(request: &'a str, sid: &str) -> Result<&'a str> {
@@ -272,13 +300,16 @@ fn check<'a>(request: &'a str, sid: &str) -> Result<&'a str> {
         return Err("invalid session or request exceeds 8192 bytes".into());
     }
     let request = request.trim_start_matches([' ', '\t']);
+    if request.starts_with("$\"") && request.ends_with('"') && request.len() >= 3 {
+        return Ok(request);
+    }
     let head = request.split_whitespace().next().ok_or("missing request")?;
     if !head.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
         || matches!(head, "hook" | "plugin" | "write" | "mcp")
         || (request.contains(['\r', '\n'])
             && !matches!(
                 head,
-                "batch" | "session" | "project" | "global" | "expand" | "display"
+                "batch" | "session" | "project" | "global" | "expand" | "display" | "fmt"
             ))
     {
         return Err("expected a SuperToken request, not shell syntax".into());
@@ -298,8 +329,8 @@ fn directive(line: &str) -> Option<(&str, &str, bool)> {
 }
 
 fn snippet(session: &Session, request: &str) -> Result<String> {
-    let words: Vec<_> = request.split_whitespace().collect();
-    let Plan::Snippet(value) = session.resolve(&words)? else {
+    let request = request.trim_end_matches(['\r', '\n']);
+    let Plan::Snippet(value) = session.resolve_line(request)? else {
         return Err("patch markers require a snippet".into());
     };
     if value.is_empty() || value.contains('\0') {
@@ -311,13 +342,19 @@ fn snippet(session: &Session, request: &str) -> Result<String> {
     Ok(value)
 }
 
-fn template_lines(session: &Session, input: &str, keep: &[&str]) -> Result<String> {
+fn template_lines(
+    session: &Session,
+    input: &str,
+    expand: &std::collections::HashSet<usize>,
+    counts: &mut [usize; 3],
+) -> Result<String> {
     let mut out = String::new();
-    for line in input.split_inclusive('\n') {
+    for (index, line) in input.split_inclusive('\n').enumerate() {
+        let before = out.len();
         let bare = line.strip_suffix('\n').unwrap_or(line);
         let bare = bare.strip_suffix('\r').unwrap_or(bare);
         match directive(line) {
-            Some((indent, request, false)) if !keep.contains(&bare) => {
+            Some((indent, request, false)) if expand.contains(&index) => {
                 let end = &line[bare.len()..];
                 let value = snippet(session, request)?;
                 for (i, body) in value.lines().enumerate() {
@@ -331,8 +368,11 @@ fn template_lines(session: &Session, input: &str, keep: &[&str]) -> Result<Strin
                 }
                 // The marker's own line ending, or none at the end of the text.
                 out.push_str(end);
+                counts[0] += 1;
+                counts[1] += line.len();
+                counts[2] += out.len() - before;
             }
-            Some((_, _, true)) if !keep.contains(&bare) => {
+            Some((_, _, true)) if expand.contains(&index) => {
                 out.push_str(&line.replacen("@@st ", "@st ", 1));
             }
             _ => out.push_str(line),
@@ -344,7 +384,7 @@ fn template_lines(session: &Session, input: &str, keep: &[&str]) -> Result<Strin
     Ok(out)
 }
 
-fn patch(session: &Session, input: &str) -> Result<String> {
+fn patch(session: &Session, input: &str, counts: &mut [usize; 3]) -> Result<String> {
     if !input.starts_with("*** Begin Patch") || input.len() > MAX_PATCH {
         return Err("expected a patch up to 1 MiB".into());
     }
@@ -355,6 +395,7 @@ fn patch(session: &Session, input: &str) -> Result<String> {
                 out.push_str(&line.replacen("@@st ", "@st ", 1));
                 continue;
             }
+            let before = out.len();
             for body in snippet(session, request)?.lines() {
                 // Never let a generated line become a patch directive or context.
                 out.push('+');
@@ -367,6 +408,9 @@ fn patch(session: &Session, input: &str) -> Result<String> {
                     return Err("expanded patch exceeds 1 MiB".into());
                 }
             }
+            counts[0] += 1;
+            counts[1] += line.len();
+            counts[2] += out.len() - before;
         } else {
             out.push_str(line);
         }
@@ -377,6 +421,37 @@ fn patch(session: &Session, input: &str) -> Result<String> {
     Ok(out)
 }
 
+// Only prune our own day-old, one-byte counters in the plugin data folder.
+fn expire_counts(dir: &Path) {
+    if !dir.is_absolute() {
+        return;
+    }
+    let path = dir.join("counts");
+    if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(files) = path.read_dir() else { return };
+    for entry in files.flatten() {
+        let name = entry.file_name();
+        let Some((id, kind)) = name.to_str().and_then(|n| n.rsplit_once('-')) else {
+            continue;
+        };
+        if Session::valid_session(id)
+            && matches!(
+                kind,
+                "status" | "indexstat" | "indexcheck" | "staged" | "files" | "recent" | "mainstat"
+            )
+            && let Ok(m) = entry.path().symlink_metadata()
+            && m.is_file()
+            && m.len() == 1
+            && let Ok(time) = m.modified()
+            && time.elapsed().is_ok_and(|age| age.as_secs() > 86400)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 // Persist only small counters keyed by fixed categories. Never store commands,
 // arguments, transcript text, paths from a tool call, or tool outputs.
 fn observe(cmd: &str, dir: &Path, session: &str) -> Option<String> {
@@ -385,7 +460,6 @@ fn observe(cmd: &str, dir: &Path, session: &str) -> Option<String> {
         "git diff --cached --stat" => ("indexstat", "inspect stat"),
         "git diff --cached --check" => ("indexcheck", "inspect check"),
         "git diff --cached" => ("staged", "staged"),
-        "git ls-files" => ("files", "inspect files"),
         "git log --oneline -n 5" | "git log --oneline -5" => ("recent", "log 5"),
         "git diff --stat main...HEAD" => ("mainstat", "stat main"),
         _ => return None,

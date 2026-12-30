@@ -10,6 +10,14 @@ use supertoken::{Result, Session};
 
 fn cli() -> Result<i32> {
     let argv: Vec<_> = std::env::args().skip(1).collect();
+    if argv == ["--version"] || argv == ["version"] {
+        println!(
+            "SuperToken {} (SQLite {})",
+            env!("CARGO_PKG_VERSION"),
+            rusqlite::version()
+        );
+        return Ok(0);
+    }
     if argv == ["hook"] {
         return hook::stdio(hook::Host::Codex);
     }
@@ -38,6 +46,10 @@ fn cli() -> Result<i32> {
         ["--root"] => return Err("--root requires a directory".into()),
         rest => (PathBuf::from("."), rest),
     };
+    if matches!(request, [] | ["help" | "--help" | "-h"]) {
+        println!("{}", supertoken::HELP);
+        return Ok(0);
+    }
     let mut session = Session::open(&root)?;
     match request {
         #[cfg(feature = "mcp")]

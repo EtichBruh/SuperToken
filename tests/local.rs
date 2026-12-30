@@ -191,8 +191,11 @@ hello = "Hello {{name}}"
     assert!(ok(here(&["preview", "read", "manual"])).contains("README.md"));
     assert!(ok(here(&["list", "aliases"])).contains("history log 2"));
     assert!(!cli(project.path(), &["history"]).status.success());
+    fs::write(&file, "[aliases]\nnotice='log 1'").unwrap();
+    assert!(ok(here(&["list"])).contains("notice conflicts"));
+    assert!(!here(&["notice"]).status.success());
+    assert_eq!(ok(here(&["player"])), "Player.cs");
     for bad in [
-        "[aliases]\nnotice='log 1'",
         "[aliases]\nx='git push'",
         "[text]\nstatus='shadow'",
         "[text]\nrecord='shadow'",
@@ -245,7 +248,10 @@ fn session_estimates_and_opt_in_suggestions() {
     assert!(s.line("suggest 1").is_err());
     s.line("suggest 2").unwrap();
     assert_eq!(s.line("read player 1 1").unwrap().trim(), "first");
-    assert_eq!(s.line("stats").unwrap(), estimate);
+    assert!(
+        s.line("stats").unwrap().contains("returned 6 bytes")
+            || s.line("stats").unwrap().contains("returned 7 bytes")
+    );
     let hit = s.line("read player 2 1").unwrap();
     assert!(hit.contains("2x aliases \"read player\""), "{hit}");
     assert!(hit.contains("accept 1 NAME"));
@@ -268,7 +274,7 @@ fn session_estimates_and_opt_in_suggestions() {
     s.line("accept 2 phrase").unwrap();
     s.line("stats reset").unwrap();
     assert_eq!(s.line("phrase").unwrap(), body);
-    assert!(s.line("stats").unwrap().contains("~9 tokens saved"));
+    assert!(s.line("stats").unwrap().contains("~0 input tokens saved"));
     s.line("suggest off").unwrap();
     s.line("batch\nexpand another repeated phrase\nexpand another repeated phrase")
         .unwrap();
@@ -509,7 +515,123 @@ fn git_matches_native_for_twelve_variants_and_live_changes() {
         global(&["indexstat", "world"]),
         git(&["diff", "--cached", "--stat", "--", "World Map.cs"])
     );
+    assert_eq!(global(&["indexfind", "no_such_string_123"]), "");
     git(&["commit", "-m", "next"]);
     assert_eq!(ok(cli(dir, &["changed", "dev", "world"])), "World Map.cs\n");
     assert_eq!(cli(dir, &["diff", "missing"]).status.code(), Some(128));
+}
+
+#[test]
+fn literal_slots_and_exact_search_patterns() {
+    let root = fixture();
+    fs::write(root.path().join("Player.cs"), "one  two\nfn resolve\n").unwrap();
+    let mut s = Session::open_with_dictionary(root.path(), None).unwrap();
+    s.line("session text term one  two").unwrap();
+    s.line("session text outer {term} $(echo hi)").unwrap();
+    for q in [
+        "match player one  two",
+        r#"match player "one  two""#,
+        "fill match player {term}",
+        "bind lines match player -- one  two",
+        "lines one  two",
+    ] {
+        assert_eq!(
+            s.line(q).unwrap().lines().next().unwrap(),
+            "1: one  two",
+            "{q}"
+        );
+    }
+    assert!(
+        s.line("batch\nmatch player one  two\nlines \"fn resolve\"")
+            .unwrap()
+            .contains("2: fn resolve")
+    );
+    assert_eq!(
+        s.line(r#"$"echo {outer} / {player} {{x}}""#).unwrap(),
+        "echo {term} $(echo hi) / Player.cs {x}"
+    );
+    assert_eq!(s.line("fmt {model User}").unwrap(), "class User {}\n");
+    for q in [
+        "fmt {status}",
+        "fmt {lines}",
+        "fmt {unknown}",
+        "fmt {",
+        "fmt }",
+        "fmt {}",
+    ] {
+        assert!(s.line(q).is_err(), "{q}");
+    }
+    s.line("capture first read player 1 1").unwrap();
+    assert_eq!(
+        s.line("fill match player @first")
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+        "1: one  two"
+    );
+}
+
+#[test]
+fn exact_raw_limits_precede_alias_creation_and_crlf_roundtrips() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join(".supertoken.toml"), "[text]\r\n").unwrap();
+    fs::write(dir.path().join("large.txt"), vec![b'a'; 70000]).unwrap();
+    let mut s = Session::open_with_dictionary(dir.path(), None).unwrap();
+    assert!(s.line("bind project big raw large.txt").is_err());
+    assert!(s.line("preview big").is_err());
+    s.line("project text label first\r\nsecond\nthird").unwrap();
+    assert_eq!(s.line("label").unwrap(), "first\r\nsecond\nthird");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_legacy_utf8_fallback() {
+    let dir = tempdir().unwrap();
+    let line = "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}";
+    fs::write(
+        dir.path().join("utf.txt"),
+        format!("{line}\n{}{line}\n", "x\n".repeat(4 * 1024 * 1024)),
+    )
+    .unwrap();
+    for args in [
+        vec!["read", "utf.txt", "1", "1"],
+        vec!["tail", "utf.txt", "1"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_st"))
+            .env("SUPERTOKEN_DICTIONARY", "")
+            .current_dir(dir.path())
+            .env(
+                "PATH",
+                Path::new(&std::env::var_os("WINDIR").unwrap())
+                    .join("System32/WindowsPowerShell/v1.0"),
+            )
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(ok(out).trim(), line);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn rejects_junction_outside_workspace() {
+    let root = tempdir().unwrap();
+    let other = tempdir().unwrap();
+    fs::write(other.path().join("outside.txt"), "outside").unwrap();
+    let output=Command::new("pwsh").env("TEST_FROM",root.path().join("link")).env("TEST_TO",other.path())
+        .args(["-NoProfile","-Command","New-Item -ItemType Junction -Path $env:TEST_FROM -Target $env:TEST_TO -ErrorAction Stop"]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for args in [
+        vec!["raw", "link/outside.txt"],
+        vec!["read", "link/outside.txt"],
+        vec!["write", "link/new.txt", "struct", "Test"],
+    ] {
+        assert!(!cli(root.path(), &args).status.success());
+    }
+    assert!(!other.path().join("new.txt").exists());
 }

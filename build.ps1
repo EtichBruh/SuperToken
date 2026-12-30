@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 param([switch]$Test, [switch]$Offline, [switch]$PluginOnly)
 $ErrorActionPreference = 'Stop'
 $previousHome = $env:CARGO_HOME

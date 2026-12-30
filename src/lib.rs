@@ -101,8 +101,10 @@ const CONTROLS: &[&str] = &[
     "plugin",
     "workspace",
     "fill",
+    "fmt",
+    "version",
 ];
-const HELP: &str = "st [--root DIR] [preview] WORD [ARGS...]
+pub const HELP: &str = "st [--root DIR] [preview] WORD [ARGS...]
 workspace | groups | list [group] | find QUERY | preview REQUEST
 Dictionary: ~/.supertoken/dictionary.toml, then .supertoken.toml in the root
 stats REQUEST estimates a call. Session: stats [reset] | suggest [N|off] | accept ID NAME
@@ -113,7 +115,8 @@ bind [SCOPE] NAME VERB ... [-- ARGS] (default session, CLI needs project or glob
 batch WORD WORD (CLI: quote each multiword request, plugin/MCP: batch then one per line)
 Session: use GROUP... | leave GROUP... | capture WORD REQUEST
 Plugin: @st display WORD | @st session clear
-Inline text: expand TEXT with @word references and @@ for a literal at sign
+Inline: fmt echo {word} or fmt {struct Player}. Escape braces as {{ and }}.
+Legacy: expand TEXT with @word references and @@ for a literal at sign. Quote '@word' in PowerShell.
 Arguments: fill VERB ARGS expands text inside slots, e.g. fill match engine @term
 Run list for all available requests. Use ./name for a literal path.";
 
@@ -124,6 +127,8 @@ struct Vocabulary {
     aliases: Words,
     text: Words,
     boilerplate: Words,
+    #[serde(skip)]
+    conflicts: Words,
 }
 
 impl Vocabulary {
@@ -137,6 +142,20 @@ impl Vocabulary {
             Err(e) => Err(format!("{label}: {e}")),
             _ => Err(format!("expected a regular file up to 1 MiB: {label}")),
         }
+    }
+
+    fn remove_word(&mut self, word: &str) {
+        self.paths.remove(word);
+        self.aliases.remove(word);
+        self.text.remove(word);
+        self.boilerplate.remove(word);
+    }
+
+    fn check_conflict(&self, word: &str) -> Result<()> {
+        if let Some(reason) = self.conflicts.get(word) {
+            return Err(reason.clone());
+        }
+        Ok(())
     }
 
     fn remove_shadowed(&mut self, higher: &Self) {
@@ -213,6 +232,7 @@ pub struct Session {
     usage: usage::Usage,
     vocab: Vocabulary,
     active: BTreeSet<String>,
+    plugin: bool,
 }
 
 impl Session {
@@ -237,6 +257,7 @@ impl Session {
             memory: Vocabulary::default(),
             usage: usage::Usage::default(),
             vocab: Vocabulary::default(),
+            plugin: false,
             active: GROUPS.into_iter().map(String::from).collect(),
         };
         session.sources = session.read_sources()?;
@@ -269,7 +290,7 @@ impl Session {
             .map_err(|e| format!("standard vocabulary: {e}"))?;
         let mut vocab = Vocabulary::default();
         let config = self.root.join(".supertoken.toml");
-        let project: Vocabulary =
+        let mut project: Vocabulary =
             toml::from_str(&sources[0]).map_err(|e| format!("{}: {e}", config.display()))?;
         if let Some(file) = &self.dictionary {
             let user: Vocabulary =
@@ -277,6 +298,30 @@ impl Session {
             vocab
                 .merge(&user)
                 .map_err(|e| format!("{}: {e}", file.display()))?;
+            // Reject invalid entries within one file. Quarantine cross-file
+            // conflicts so unrelated commands and diagnostics remain available.
+            Vocabulary::default()
+                .merge(&project)
+                .map_err(|e| format!("{}: {e}", config.display()))?;
+            for group in GROUPS {
+                if let Some(words) = project.group(group) {
+                    for key in words.keys() {
+                        if let Some(other) = GROUPS.iter().find(|g| {
+                            **g != group && user.group(g).is_some_and(|v| v.contains_key(key))
+                        }) {
+                            vocab.conflicts.insert(key.clone(),format!(
+                                "word {key} conflicts: {} [{group}] and {} [{other}]. Rename one entry.",
+                                config.display(),
+                                file.display()
+                            ));
+                        }
+                    }
+                }
+            }
+            for key in vocab.conflicts.keys().cloned().collect::<Vec<_>>() {
+                vocab.remove_word(&key);
+                project.remove_word(&key);
+            }
             vocab.remove_shadowed(&project);
         }
         vocab
@@ -294,7 +339,23 @@ impl Session {
 
     fn define(&mut self, scope: &str, group: &str, key: &str, value: &str) -> Result<()> {
         self.enabled(group)?;
+        self.vocab.check_conflict(key)?;
+        // Compare within the target scope only: a portable project definition
+        // must not depend on a user's private or session vocabulary.
+        let check_duplicate = |v: &Vocabulary| -> Result<()> {
+            if let Some((existing, _)) = v.group(group).and_then(|words| {
+                words
+                    .iter()
+                    .find(|(name, v)| name.as_str() != key && v.as_str() == value)
+            }) {
+                return Err(format!(
+                    "identical {group} value in {scope}, reuse {existing}"
+                ));
+            }
+            Ok(())
+        };
         if scope == "session" {
+            check_duplicate(&self.memory)?;
             self.vocab.add(group, key, value)?;
             return self.memory.add(group, key, value);
         }
@@ -309,6 +370,9 @@ impl Session {
                     .ok_or("global dictionary disabled")?,
             )
         };
+        let _lock = storage::guard(&std::env::temp_dir(), ("dictionary", &path))?;
+        self.refresh()?;
+        check_duplicate(&toml::from_str(&self.sources[index]).map_err(|e| e.to_string())?)?;
         let mut sources = self.sources.clone();
         let mut doc = sources[index]
             .parse::<toml_edit::DocumentMut>()
@@ -320,7 +384,19 @@ impl Session {
         if table.contains_key(key) {
             return Err(format!("{key} already exists in {scope}"));
         }
-        table.insert(key, toml_edit::value(value));
+        // A single quoted TOML basic string keeps data line endings independent
+        // of the document's own line endings.
+        let literal = serde_json::to_string(value)
+            .map_err(|e| e.to_string())?
+            .replace('\u{7f}', "\\u007F");
+        table.insert(
+            key,
+            toml_edit::Item::Value(
+                literal
+                    .parse::<toml_edit::Value>()
+                    .map_err(|e| e.to_string())?,
+            ),
+        );
         let rendered = doc.to_string();
         sources[index] = if sources[index].contains("\r\n") {
             rendered.replace("\r\n", "\n").replace('\n', "\r\n")
@@ -331,6 +407,7 @@ impl Session {
             return Err("dictionary exceeds 1 MiB".into());
         }
         let vocab = self.combine(&sources)?;
+        vocab.check_conflict(key)?;
         self.save(&path, &sources[index])?;
         self.sources = sources;
         self.vocab = vocab;
@@ -342,30 +419,21 @@ impl Session {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        // A sibling lock file serializes writers and doubles as the atomic replacement.
-        let mut name = path.as_os_str().to_owned();
-        name.push(".lock");
-        let lock = PathBuf::from(name);
-        let mut file =
-            fs::File::create_new(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
-        let result = (|| {
-            if let Ok(meta) = fs::metadata(path) {
-                file.set_permissions(meta.permissions())
-                    .map_err(|e| e.to_string())?;
-            }
-            file.write_all(contents.as_bytes())
+        let parent = path.parent().ok_or("missing dictionary directory")?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        if let Ok(meta) = fs::metadata(path) {
+            tmp.as_file()
+                .set_permissions(meta.permissions())
                 .map_err(|e| e.to_string())?;
-            file.sync_all().map_err(|e| e.to_string())?;
-            drop(file);
-            if self.read_sources()? != self.sources {
-                return Err("dictionary changed, retry".into());
-            }
-            fs::rename(&lock, path).map_err(|e| e.to_string())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(lock);
         }
-        result
+        tmp.write_all(contents.as_bytes())
+            .map_err(|e| e.to_string())?;
+        tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+        if self.read_sources()? != self.sources {
+            return Err("dictionary changed, retry".into());
+        }
+        tmp.persist(path).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
@@ -387,6 +455,7 @@ impl Session {
                 .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                 .unwrap_or(rest.len());
             let (word, tail) = rest.split_at(end);
+            self.vocab.check_conflict(word)?;
             let value = self
                 .vocab
                 .text
@@ -414,7 +483,7 @@ impl Session {
         if let Some(g) = group {
             self.enabled(g)?;
         }
-        let mut rows = vec![];
+        let mut rows: Vec<_> = self.vocab.conflicts.values().cloned().collect();
         for g in GROUPS {
             if group.is_some_and(|x| x != g) || !self.active.contains(g) {
                 continue;
@@ -503,7 +572,52 @@ impl Session {
         Ok(Plan::Info(result))
     }
 
+    /// One pass over the source. Never feed an insertion back into the parser.
+    fn interpolate(&self, mut source: &str) -> Result<String> {
+        let mut out = String::new();
+        while let Some(at) = source.find(['{', '}']) {
+            out.push_str(&source[..at]);
+            source = &source[at..];
+            if source.starts_with("{{") || source.starts_with("}}") {
+                out.push_str(&source[..1]);
+                source = &source[2..];
+                continue;
+            }
+            let (field, tail) = source
+                .strip_prefix('{')
+                .and_then(|s| s.split_once('}'))
+                .ok_or("unmatched brace in fmt. Escape literal braces with {{ or }}")?;
+            let args: Vec<_> = field.split_whitespace().collect();
+            let Some(word) = args.first() else {
+                return Err("empty fmt slot".into());
+            };
+            self.vocab.check_conflict(word)?;
+            if !["text", "paths", "boilerplate"]
+                .iter()
+                .any(|g| self.vocab.group(g).unwrap().contains_key(*word))
+            {
+                return Err(format!("unknown or non-snippet fmt slot: {field}"));
+            }
+            let Plan::Snippet(value) = self.operation(&args)? else {
+                return Err("fmt requires a snippet".into());
+            };
+            if out.len() + value.len() + tail.len() > 1024 * 1024 {
+                return Err("expansion exceeds 1 MiB".into());
+            }
+            out.push_str(&value);
+            source = tail;
+        }
+        out.push_str(source);
+        if out.len() > 1024 * 1024 {
+            return Err("expansion exceeds 1 MiB".into());
+        }
+        Ok(out)
+    }
+
     pub fn resolve(&self, words: &[&str]) -> Result<Plan> {
+        if let ["fmt", rest @ ..] = words {
+            return self.interpolate(&rest.join(" ")).map(Plan::Snippet);
+        }
         if let ["expand", rest @ ..] = words {
             return self.expand(&rest.join(" ")).map(Plan::Snippet);
         }
@@ -515,7 +629,11 @@ impl Session {
             let mut fields = vec![verb.to_string()];
             let mut available = 1024 * 1024usize;
             for arg in args {
-                let value = self.expand(arg)?;
+                let value = if arg.contains(['{', '}']) {
+                    self.interpolate(arg)?
+                } else {
+                    self.expand(arg)?
+                };
                 available = available
                     .checked_sub(value.len())
                     .ok_or("arguments exceed 1 MiB")?;
@@ -534,6 +652,7 @@ impl Session {
         let Some((&word, args)) = words.split_first() else {
             return Err("missing word".into());
         };
+        self.vocab.check_conflict(word)?;
         let group = OPERATIONS
             .iter()
             .find(|(_, verb, _)| *verb == word)
@@ -565,7 +684,8 @@ impl Session {
                 }
             }
             "aliases" => {
-                let mut expanded: Vec<_> = self.vocab.aliases[word].split_whitespace().collect();
+                let mut expanded =
+                    dispatch::parse_request(&self.vocab.aliases[word], &Vocabulary::default());
                 expanded.extend_from_slice(args);
                 // Aliases terminate at a built-in even if a future loader skips validation.
                 let (verb, rest) = expanded.split_first().ok_or("empty alias")?;

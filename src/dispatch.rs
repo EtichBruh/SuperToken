@@ -13,18 +13,99 @@ fn bounded(mut text: String) -> String {
     text
 }
 
+// Only fixed command fields are tokenized. A search tail is one argument.
+// Quoting the entire pattern removes one pair of delimiters, never shell syntax.
+pub(crate) fn parse_request<'a>(line: &'a str, vocab: &Vocabulary) -> Vec<&'a str> {
+    let line = line.trim_start_matches([' ', '\t']);
+    if let Some(body) = line.strip_prefix("$\"").and_then(|s| s.strip_suffix('"')) {
+        return vec!["fmt", body];
+    }
+    let mut args: Vec<_> = line.split_whitespace().collect();
+    let mut start = match args.as_slice() {
+        ["capture", _, ..] => 2,
+        ["preview" | "stats" | "fill", ..] => 1,
+        ["bind", "project" | "session" | "global", _, ..] => 3,
+        ["bind", _, ..] => 2,
+        _ => 0,
+    };
+    if matches!(args.get(start), Some(&"git" | &"pwsh" | &"aliases")) {
+        start += 1;
+    }
+    let Some(verb) = args.get(start) else {
+        return args;
+    };
+    let alias = vocab.aliases.get(*verb);
+    let prefix = alias
+        .map(|s| s.split_whitespace().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut full = prefix.clone();
+    if alias.is_some() {
+        full.extend_from_slice(&args[start + 1..]);
+    } else {
+        full.extend_from_slice(&args[start..]);
+    }
+    let pattern = match full.as_slice() {
+        ["fmt" | "expand", ..] => 1,
+        ["match", _, ..] | ["inspect", "grep", ..] => 2,
+        _ => return args,
+    };
+    if prefix.len() > pattern {
+        return args;
+    }
+    let mut n = start + pattern - prefix.len() + usize::from(alias.is_some());
+    if args.first() == Some(&"bind") && args.get(n) == Some(&"--") {
+        n += 1;
+    }
+    if args.len() <= n {
+        return args;
+    }
+    let mut rest = line;
+    for word in &args[..n] {
+        rest = &rest.trim_start()[word.len()..];
+    }
+    rest = rest.strip_prefix(char::is_whitespace).unwrap_or_default();
+    if pattern == 2 {
+        for q in ['"', '\''] {
+            if let Some(body) = rest.strip_prefix(q).and_then(|s| s.strip_suffix(q)) {
+                rest = body;
+                break;
+            }
+        }
+    }
+    args.truncate(n);
+    args.push(rest);
+    args
+}
+
+fn run_checked(root: &std::path::Path, plan: Plan, capped: bool) -> Result<Output> {
+    if capped && let Plan::Raw(path) = &plan {
+        let full = crate::actions::checked_file(root, path)?;
+        if full.metadata().map_err(|e| e.to_string())?.len() > (LIMIT + 3) as u64 {
+            return Err(
+                "raw exceeds 64 KiB, use read for ranges or the CLI for the whole file".into(),
+            );
+        }
+    }
+    let exact = capped && matches!(plan, Plan::Raw(_));
+    let out = run(root, plan)?;
+    if exact && out.stdout.len() > LIMIT {
+        return Err("raw exceeds 64 KiB".into());
+    }
+    Ok(out)
+}
+
 impl Session {
+    pub fn resolve_line(&self, line: &str) -> Result<Plan> {
+        self.resolve(&parse_request(line, &self.vocab))
+    }
+
     /// Only snippets are displayable. Their contents never become new requests.
     pub fn display(&mut self, line: &str) -> Result<String> {
         if line.len() > 8192 || line.contains('\0') {
             return Err("invalid display request".into());
         }
         self.refresh()?;
-        let plan = if let Some(text) = line.strip_prefix("expand ") {
-            self.resolve(&["expand", text])?
-        } else {
-            self.resolve(&line.split_whitespace().collect::<Vec<_>>())?
-        };
+        let plan = self.resolve(&parse_request(line, &self.vocab))?;
         match plan {
             Plan::Snippet(value) if value.len() <= LIMIT => {
                 self.record_display(line, &value);
@@ -74,11 +155,11 @@ impl Session {
             return Err(format!("word {name} already exists"));
         }
         // Resolve exactly as a future alias would. Only the suffix is call-specific.
-        let mut call: Vec<_> = value.split_whitespace().collect();
+        let mut call = prefix.to_vec();
         if split < rest.len() {
             call.extend_from_slice(&rest[split + 1..]);
         }
-        let out = run(self.root(), self.resolve(&call)?)?;
+        let out = run_checked(self.root(), self.resolve(&call)?, persistent)?;
         if out.code == 0 {
             self.define(scope, "aliases", name, &value)?;
         }
@@ -93,18 +174,26 @@ impl Session {
         hint: bool,
     ) -> Result<Output> {
         let show = hint && matches!(plan, Plan::Git(_) | Plan::Pwsh { .. });
-        let exact = persistent && matches!(plan, Plan::Raw(_));
+        let cap = match &plan {
+            Plan::Pwsh { script, count, .. } if script.starts_with("Select-String") => {
+                Some((*count, "match limit reached, refine the search"))
+            }
+            Plan::Pwsh { script, count, .. } if script.contains(" -Skip ") => {
+                Some((*count, "range filled, request the next range if needed"))
+            }
+            _ => None,
+        };
         let baseline = persistent.then(|| plan.baseline()).flatten();
-        let mut out = run(self.root(), plan)?;
-        if exact && out.stdout.len() > LIMIT {
-            return Err(
-                "raw exceeds 64 KiB, use read for ranges or the CLI for the whole file".into(),
-            );
-        }
-        if out.code == 0
-            && let Some(size) = baseline
-        {
-            self.record(words, size);
+        let snippet = matches!(plan, Plan::Snippet(_));
+        let mut out = run_checked(self.root(), plan, persistent)?;
+        if out.code == 0 && persistent && (baseline.is_some() || snippet) {
+            self.record(words, baseline);
+            if let Some((limit, note)) = cap
+                && limit >= 40
+                && out.stdout.lines().count() >= limit as usize
+            {
+                out.stderr.push_str(&format!("\n[{note}]"));
+            }
             if show && let Some(tip) = self.usage.hint() {
                 out.stderr.push_str(&format!("\n[hint: {tip}]"));
             }
@@ -119,11 +208,7 @@ impl Session {
         // Validate the entire read-only batch before launching any child.
         let mut plans = Vec::new();
         for (i, entry) in entries.iter().enumerate() {
-            let item: Vec<_> = if let Some(body) = entry.trim_start().strip_prefix("expand ") {
-                vec!["expand", body]
-            } else {
-                entry.split_whitespace().collect()
-            };
+            let item = parse_request(entry, &self.vocab);
             let Some(&verb) = item.first() else {
                 return Err("empty batch item".into());
             };
@@ -148,6 +233,9 @@ impl Session {
             plans.push((item, plan));
         }
 
+        if persistent {
+            self.usage.batch(entries.len());
+        }
         let mut stdout = String::new();
         let mut code = 0;
         let mut previous = Vec::new();
@@ -197,12 +285,28 @@ impl Session {
 
     /// One model-facing request. Only explicit batch mode interprets newlines as boundaries.
     pub fn line(&mut self, line: &str) -> Result<String> {
+        let result = self.line_inner(line)?;
+        if !matches!(
+            line.split_whitespace().next(),
+            Some("stats" | "suggest" | "help")
+        ) {
+            self.usage.account(line, result.len(), self.plugin);
+        }
+        Ok(result)
+    }
+
+    fn line_inner(&mut self, line: &str) -> Result<String> {
         if line.len() > 8192 || line.contains('\0') {
             return Err("expected up to 8192 bytes without NUL".into());
         }
+        if line.trim() == "session clear" {
+            *self = Self::open_with_dictionary(&self.root, self.dictionary.as_deref())?;
+            return Ok("session cleared".into());
+        }
         self.refresh()?;
         let line = line.trim_start_matches([' ', '\t']);
-        let mut args: Vec<_> = line.split_whitespace().collect();
+        self.usage.end_batch();
+        let mut args = parse_request(line, &self.vocab);
         let mut capture = None;
         match args.as_slice() {
             ["batch", ..] if line.contains('\n') => {
@@ -212,13 +316,7 @@ impl Session {
                 }
                 args = std::iter::once("batch").chain(rest.lines()).collect();
             }
-            ["expand", ..] => {
-                let body = line
-                    .strip_prefix("expand")
-                    .and_then(|s| s.strip_prefix(char::is_whitespace))
-                    .unwrap_or_default();
-                args = vec!["expand", body];
-            }
+            ["expand" | "fmt", ..] => {}
             ["session" | "global" | "project", _, _, _, ..] => {
                 let mut value = line;
                 for word in &args[..3] {
@@ -234,7 +332,7 @@ impl Session {
             _ => {}
         }
         let out = if let Some(name) = capture {
-            let out = run(self.root(), self.resolve(&args[2..])?)?;
+            let out = run_checked(self.root(), self.resolve(&args[2..])?, true)?;
             if out.code == 0 {
                 if out.stdout.len() > LIMIT || !out.stderr.is_empty() {
                     return Err("capture requires at most 64 KiB of stdout and no stderr".into());

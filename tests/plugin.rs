@@ -319,9 +319,231 @@ fn parallel_session_writers_preserve_words_and_expire_inactive_sessions() {
         db.query_row(
             "SELECT count(*) FROM sessions WHERE id='parallel'",
             [],
-            |row| row.get::<_, usize>(0)
+            |row| row.get::<_, i64>(0)
         )
         .unwrap(),
         0
+    );
+}
+
+#[test]
+fn quotes_survive_both_windows_shells_and_patch_counts_are_separate() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join(".supertoken.toml"),
+        "[text]\nmyString='Hello {other}'\nother='bad'",
+    )
+    .unwrap();
+    let hook = send(
+        root,
+        "PreToolUse",
+        "Bash",
+        r#"@st $"echo {myString} ""hi"" {{x}}""#,
+    );
+    for program in ["pwsh", "powershell"] {
+        if program == "powershell" && !cfg!(windows) {
+            continue;
+        }
+        let result = Command::new(program)
+            .current_dir(root)
+            .env("SUPERTOKEN_SESSION_DIR", root)
+            .env("SUPERTOKEN_DICTIONARY", "")
+            .args([
+                "-NoProfile",
+                "-Command",
+                hook["hookSpecificOutput"]["updatedInput"]["command"]
+                    .as_str()
+                    .unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            r#"echo Hello {other} ""hi"" {x}"#
+        );
+    }
+    let ask = |line: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_st"))
+            .current_dir(root)
+            .env("SUPERTOKEN_SESSION_DIR", root)
+            .env("SUPERTOKEN_DICTIONARY", "")
+            .args(["plugin", "fixture", line])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    ask("stats reset");
+    std::fs::write(root.join("big.txt"), "A".repeat(60000)).unwrap();
+    ask("capture big raw big.txt");
+    assert_eq!(ask("display big").len(), 60000);
+    let before = ask("stats");
+    assert!(
+        before.contains("~0 input tokens saved") && before.contains("0 markers"),
+        "{before}"
+    );
+    let patch = "*** Begin Patch\n*** Add File: a\n+@@st big\n+@st fmt prefix {big}\n*** End Patch";
+    let output = send(root, "PreToolUse", "apply_patch", patch);
+    assert!(
+        output["hookSpecificOutput"]["updatedInput"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("+@st big\n+prefix AAA")
+    );
+    let stats = ask("stats");
+    assert!(
+        stats.contains("1 markers") && stats.contains("~1499"),
+        "{stats}"
+    );
+    ask("stats reset");
+    assert!(ask("stats").contains("0 markers"));
+}
+
+#[test]
+fn missing_store_allows_reads_but_rejects_mutations() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("a.txt"), "ok").unwrap();
+    for (line, success) in [
+        ("raw a.txt", true),
+        ("help", true),
+        ("session text x y", false),
+        ("project text x y", false),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_st"))
+            .current_dir(root)
+            .env("SUPERTOKEN_SESSION_DIR", root.join("missing"))
+            .env("SUPERTOKEN_DICTIONARY", "")
+            .args(["plugin", "fixture", line])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), success, "{line}");
+    }
+    assert!(!root.join(".supertoken.toml").exists());
+}
+
+#[test]
+fn concurrent_definitions_have_one_winner_per_scope() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    for scope in ["session", "project", "global"] {
+        let results = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..4)
+                .map(|i| {
+                    let r = &root;
+                    s.spawn(move || {
+                        plugin(
+                            r,
+                            if scope == "session" {
+                                "shared"
+                            } else {
+                                ["a", "b", "c", "d"][i]
+                            },
+                            &format!("{scope} text {scope}{i} same"),
+                        )
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "{results:?}"
+        );
+        assert!(
+            results
+                .iter()
+                .filter_map(|r| r.as_ref().err())
+                .all(|e| e.contains("reuse")),
+            "{results:?}"
+        );
+    }
+}
+
+#[test]
+fn command_estimate_rounds_the_batch_once() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("a"), "ok").unwrap();
+    let ask = |line: &str| plugin(&root, "counts", line).unwrap();
+    ask("batch\nraw ./a\nraw ./a\nraw ./a");
+    let stats = ask("stats");
+    // @st batch + three newline-delimited raw requests = 33 bytes.
+    assert!(
+        stats.contains("commands ~9 typed") && stats.contains("2 calls combined"),
+        "{stats}"
+    );
+    ask("raw ./a");
+    let stats = ask("stats");
+    assert!(stats.contains("commands ~12 typed"), "{stats}");
+}
+
+#[test]
+fn blocked_dictionary_writer_does_not_hold_sqlite() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let locks = dir.path().join("locks");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&locks).unwrap();
+    let cmd = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_st"));
+        c.current_dir(&root)
+            .env("SUPERTOKEN_DICTIONARY", "")
+            .env("SUPERTOKEN_SESSION_DIR", dir.path())
+            .env("TEMP", &locks)
+            .env("TMP", &locks)
+            .env("TMPDIR", &locks);
+        c
+    };
+    let init = cmd()
+        .args(["project", "text", "first", "one"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    let lock = std::fs::read_dir(&locks)
+        .unwrap()
+        .filter_map(|f| f.ok().map(|e| e.path()))
+        .find(|f| f.extension().is_some_and(|ext| ext == "lock"))
+        .unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock)
+        .unwrap();
+    file.lock().unwrap();
+    let mut waiting = cmd()
+        .args(["plugin", "writer", "project text second two"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Wait for the writer to open its session before exercising a second one.
+    let db = dir.path().join("supertoken-sessions-v1.sqlite3");
+    for _ in 0..300 {
+        if db.metadata().is_ok_and(|m| m.len() > 0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let other = plugin(&root, "other", "session text city Boston");
+    let blocked = waiting.try_wait().unwrap().is_none();
+    drop(file);
+    let result = waiting.wait_with_output().unwrap();
+    assert!(blocked && result.status.success(), "{result:?}");
+    other.unwrap();
+    assert_eq!(
+        plugin(&root, "other", "fmt hello {city}").unwrap(),
+        "hello Boston"
     );
 }

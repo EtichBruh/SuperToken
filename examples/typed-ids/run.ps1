@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # PowerShell 7. Replay a complete patch, or check an agent's own ids.rs.
 [CmdletBinding()]
 param([switch]$Check, [string]$St)
@@ -8,7 +9,9 @@ $PSNativeCommandUseErrorActionPreference = $false
 $root = $PSScriptRoot
 $repo = (Resolve-Path "$root/../..").Path
 $work = Join-Path $root "target/$([guid]::NewGuid().ToString('N'))"
-$rustc = (Get-Command rustc -CommandType Application -ErrorAction Stop).Source
+$rustc = (Get-Command rustc -CommandType Application -ErrorAction SilentlyContinue).Source
+if (!$rustc) { $rustc = Join-Path $HOME '.cargo/bin/rustc.exe' }
+if (!(Test-Path -LiteralPath $rustc)) { throw 'Install Rust with rustup and reopen PowerShell.' }
 $oldDictionary = $env:SUPERTOKEN_DICTIONARY
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 Copy-Item -LiteralPath "$root/contract.rs" -Destination $work

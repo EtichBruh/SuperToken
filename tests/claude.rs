@@ -229,3 +229,38 @@ fn shipped_plugin_files_launch_the_claude_hook() {
         "Bash|PowerShell|Write|Edit"
     );
 }
+
+#[test]
+fn duplicate_edit_lines_and_interpolation_preserve_context() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join(".supertoken.toml"),
+        "[text]\nlabel='inner {label}'",
+    )
+    .unwrap();
+    let old = "@st struct Foo";
+    let edit = json!({"file_path":"x","old_string":old,"new_string":format!("{old}\n{old}\n@st fmt Hello  {{label}}")});
+    let result = pre(root, "Edit", edit);
+    let output = result["updatedInput"]["new_string"].as_str().unwrap();
+    assert!(output.starts_with("@st struct Foo\n#[derive"));
+    assert!(output.ends_with("Hello  inner {label}"));
+    assert_eq!(output.matches("pub struct Foo").count(), 1);
+    let cmd = pre(root, "PowerShell", json!({"command":"@st stats"}));
+    let out = Command::new("pwsh")
+        .current_dir(root)
+        .env("SUPERTOKEN_SESSION_DIR", root)
+        .env("SUPERTOKEN_DICTIONARY", "")
+        .args([
+            "-NoProfile",
+            "-Command",
+            cmd["updatedInput"]["command"].as_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("2 markers"));
+    let manifest: Value =
+        serde_json::from_str(include_str!("../claude/.claude-plugin/marketplace.json")).unwrap();
+    assert!(manifest.get("description").is_none());
+    assert!(manifest["metadata"]["description"].is_string());
+}

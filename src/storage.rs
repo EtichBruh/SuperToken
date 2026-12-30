@@ -1,4 +1,4 @@
-//! Only the sandboxed CLI writes session state. The patch hook opens it read-only.
+//! Only the CLI writes session contents. Hooks record aggregate proposed edit sizes.
 use crate::{Result, Session, Vocabulary, usage::Usage};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::collections::BTreeSet;
@@ -37,10 +37,41 @@ fn connect(path: &Path, write: bool) -> Result<Connection> {
     Ok(db)
 }
 
+// No SQLite transaction spans a tool execution. Serialize only requests sharing
+// a session and workspace. OS locks are released even on a process crash.
+pub(crate) fn guard(dir: &Path, key: impl std::hash::Hash) -> Result<std::fs::File> {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hash = DefaultHasher::new();
+    key.hash(&mut hash);
+    let path = dir.join(format!("supertoken-{:016x}.lock", hash.finish()));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    file.lock().map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+fn writable(path: &Path) -> Result<Connection> {
+    let db = connect(path, true)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sessions(
+            id TEXT, root TEXT, updated INTEGER, state BLOB, PRIMARY KEY(id,root));
+            CREATE TABLE IF NOT EXISTS edits(
+            id TEXT, root TEXT, updated INTEGER, markers INTEGER, typed INTEGER, expanded INTEGER,
+            PRIMARY KEY(id,root));",
+    )
+    .map_err(db_error)?;
+    Ok(db)
+}
+
 impl Session {
     pub fn valid_session(id: &str) -> bool {
         !id.is_empty()
-            && id.len() <= 96
+            && id.len() <= 104
             && id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
@@ -84,28 +115,85 @@ impl Session {
         Ok(session)
     }
 
-    /// Keep a read-modify-write atomic across parallel tool invocations.
+    // Called after a successful rewrite. Never count escaped or unchanged lines.
+    // These are proposals, not confirmation that the host applied the edit.
+    pub fn proposed(&self, sid: &str, counts: [usize; 3]) -> Result<()> {
+        if counts[0] == 0 || !Self::valid_session(sid) {
+            return Ok(());
+        }
+        let db = writable(&database()?)?;
+        db.execute(
+            "INSERT INTO edits VALUES (?1,?2,unixepoch(),?3,?4,?5)
+            ON CONFLICT(id,root) DO UPDATE SET updated=unixepoch(),
+              markers=excluded.markers+iif(updated>=unixepoch()-86400,markers,0),
+              typed=excluded.typed+iif(updated>=unixepoch()-86400,typed,0),
+              expanded=excluded.expanded+iif(updated>=unixepoch()-86400,expanded,0)",
+            params![
+                sid,
+                self.root.to_str().ok_or("invalid path")?,
+                counts[0] as i64,
+                counts[1] as i64,
+                counts[2] as i64
+            ],
+        )
+        .map_err(db_error)?;
+        Ok(())
+    }
+
+    fn readonly(root: &Path, sid: &str, line: &str, reason: String) -> Result<String> {
+        let verb = line.split_whitespace().next().unwrap_or("");
+        if matches!(
+            verb,
+            "session"
+                | "use"
+                | "leave"
+                | "bind"
+                | "capture"
+                | "suggest"
+                | "accept"
+                | "project"
+                | "global"
+                | "stats"
+        ) {
+            return Err(format!("session store unavailable: {reason}"));
+        }
+        // Never discard existing group restrictions or silently resolve a different word.
+        let mut session = Self::patch_session(root, Some(sid))?;
+        if let Some(request) = line.strip_prefix("display ") {
+            session.display(request)
+        } else {
+            session.line(line)
+        }
+    }
+
     pub fn plugin_line(root: &Path, sid: &str, line: &str) -> Result<String> {
         if !Self::valid_session(sid) || line.len() > 8192 || line.contains('\0') {
             return Err("invalid plugin session or request".into());
         }
-        let mut db = connect(&database()?, true)?;
-        // Even a rejected first call must leave a usable database for the patch hook.
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sessions(
-            id TEXT, root TEXT, updated INTEGER, state BLOB, PRIMARY KEY(id,root));",
-        )
-        .map_err(db_error)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        tx.execute_batch("DELETE FROM sessions WHERE updated < unixepoch()-86400;")
-            .map_err(db_error)?;
+        let line = line.trim_start_matches([' ', '\t']);
+        if matches!(line.trim(), "help" | "--help" | "-h") {
+            return Ok(crate::HELP.into());
+        }
         let path = root.canonicalize().map_err(|e| e.to_string())?;
         let key = path.to_str().ok_or("invalid workspace path")?;
+        let db_path = database()?;
+        let _guard = match guard(db_path.parent().unwrap(), (sid, key)) {
+            Ok(g) => g,
+            Err(e) => return Self::readonly(&path, sid, line, e),
+        };
+        let mut db = match writable(&db_path) {
+            Ok(db) => db,
+            Err(e) => return Self::readonly(&path, sid, line, e),
+        };
         if line.trim() == "session clear" {
+            let tx = db.transaction().map_err(db_error)?;
             tx.execute(
                 "DELETE FROM sessions WHERE id=?1 AND root=?2",
+                params![sid, key],
+            )
+            .map_err(db_error)?;
+            tx.execute(
+                "DELETE FROM edits WHERE id=?1 AND root=?2",
                 params![sid, key],
             )
             .map_err(db_error)?;
@@ -113,23 +201,75 @@ impl Session {
             return Ok("session cleared".into());
         }
         let mut session = Self::open(&path)?;
-        session.restore(&tx, sid)?;
-        let out = if let Some(request) = line.strip_prefix("display ") {
+        session.plugin = true;
+        session.restore(&db, sid)?;
+        let mut out = if let Some(request) = line.strip_prefix("display ") {
             session.display(request)?
         } else {
             session.line(line)?
         };
+        if line.trim() == "stats" {
+            let (markers,typed,expanded):(i64,i64,i64)=db.query_row(
+               "SELECT markers,typed,expanded FROM edits WHERE id=?1 AND root=?2 AND updated>=unixepoch()-86400",
+               params![sid,key], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(db_error)?.unwrap_or_default();
+            let delta = expanded.saturating_add(3) / 4 - typed.saturating_add(3) / 4;
+            out.push_str(&format!("Proposed edits: {markers} markers | {typed} -> {expanded} bytes | ~{delta} generation tokens saved\n"));
+        }
         let saved = serde_json::to_vec(&(&session.memory, &session.active, &session.usage))
             .map_err(|e| e.to_string())?;
         if saved.len() > MAX_STATE {
-            return Err("session exceeds 2 MiB, use @st session clear".into());
+            if matches!(
+                line.split_whitespace().next(),
+                Some("session" | "capture" | "accept" | "bind" | "leave" | "use" | "suggest")
+            ) {
+                return Err("session exceeds 2 MiB, use @st session clear".into());
+            }
+            eprintln!("st: session full, request completed without updating statistics");
+            return Ok(out);
         }
-        tx.execute(
-            "INSERT OR REPLACE INTO sessions VALUES (?1,?2,unixepoch(),?3)",
-            params![sid, key, saved],
-        )
-        .map_err(db_error)?;
-        tx.commit().map_err(db_error)?;
+        let mut save = || -> Result<()> {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db_error)?;
+            tx.execute_batch(
+                "DELETE FROM sessions WHERE updated<unixepoch()-86400;
+                             DELETE FROM edits WHERE updated<unixepoch()-86400;",
+            )
+            .map_err(db_error)?;
+            if line.split_whitespace().eq(["stats", "reset"]) {
+                tx.execute(
+                    "DELETE FROM edits WHERE id=?1 AND root=?2",
+                    params![sid, key],
+                )
+                .map_err(db_error)?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO sessions VALUES (?1,?2,unixepoch(),?3)",
+                params![sid, key, saved],
+            )
+            .map_err(db_error)?;
+            tx.commit().map_err(db_error)
+        };
+        if let Err(e) = save() {
+            if matches!(
+                line.split_whitespace().next(),
+                Some(
+                    "session"
+                        | "use"
+                        | "leave"
+                        | "capture"
+                        | "accept"
+                        | "suggest"
+                        | "stats"
+                        | "bind"
+                )
+            ) {
+                return Err(format!(
+                    "session persistence failed: {e}. Check any dictionary writes before retrying"
+                ));
+            }
+            eprintln!("st: request completed, statistics unavailable: {e}");
+        }
         Ok(out)
     }
 }

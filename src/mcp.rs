@@ -42,6 +42,10 @@ impl ServerHandler for Server {
                 .enable_resources()
                 .build(),
         )
+        .with_server_info(rmcp::model::Implementation::new(
+            "SuperToken",
+            env!("CARGO_PKG_VERSION"),
+        ))
         .with_instructions("Use st for local requests. Use display for visible snippets.")
     }
 
@@ -74,11 +78,16 @@ impl ServerHandler for Server {
 #[tool_router]
 impl Server {
     #[tool(description="Display a snippet, captured word or expand TEXT with @word.", meta=display_meta())]
-    fn display(&self, Parameters(input): Parameters<Request>) -> Result<String, String> {
-        self.0
-            .lock()
-            .map_err(|_| "session unavailable")?
-            .display(&input.line)
+    async fn display(&self, Parameters(input): Parameters<Request>) -> Result<String, String> {
+        let session = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            session
+                .lock()
+                .map_err(|_| "session unavailable")?
+                .display(&input.line)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     #[tool(

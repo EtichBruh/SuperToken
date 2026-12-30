@@ -1,6 +1,6 @@
 {
   "name": "supertoken-hooks",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Local @st commands, session clipboard and patch expansion for Codex on Windows. No MCP required.",
   "skills": "./skills/",
   "hooks": "./hooks/hooks.json",

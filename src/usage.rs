@@ -26,11 +26,23 @@ impl Candidate {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct Usage {
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Metrics {
     calls: u64,
     typed: u64,
     expanded: u64,
+    returned: u64,
+    input: u64,
+    setup: u64,
+    avoided: u64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Usage {
+    #[serde(default)]
+    metrics: Metrics,
+    #[serde(skip)]
+    batch_bytes: Option<usize>,
     threshold: u64,
     next: u64,
     recent: VecDeque<Candidate>,
@@ -39,9 +51,8 @@ pub(crate) struct Usage {
 impl Default for Usage {
     fn default() -> Self {
         Self {
-            calls: 0,
-            typed: 0,
-            expanded: 0,
+            metrics: Metrics::default(),
+            batch_bytes: None,
             threshold: 3,
             next: 1,
             recent: VecDeque::new(),
@@ -53,17 +64,46 @@ fn tokens(bytes: usize) -> u64 {
     bytes.div_ceil(4) as u64
 }
 
-fn summary(calls: u64, typed: u64, expanded: u64) -> String {
-    format!(
-        "{calls} request{} | ~{typed} typed / ~{expanded} expanded | ~{} tokens saved (4 bytes/token, inputs only)",
-        if calls == 1 { "" } else { "s" },
-        i128::from(expanded) - i128::from(typed)
-    )
+impl Metrics {
+    fn summary(&self) -> String {
+        let delta = i128::from(self.expanded) - i128::from(self.typed);
+        format!(
+            "{} requests | commands ~{} typed / ~{} literal | ~{delta} input tokens saved (4 bytes/token)\nInput ~{} incl. setup ~{} | returned {} bytes | {} calls combined",
+            self.calls,
+            self.typed,
+            self.expanded,
+            self.input,
+            self.setup,
+            self.returned,
+            self.avoided
+        )
+    }
 }
 
 impl Usage {
+    pub(crate) fn account(&mut self, line: &str, returned: usize, plugin: bool) {
+        let size = tokens(line.len() + if plugin { 4 } else { 0 });
+        self.metrics.input += size;
+        self.metrics.returned += returned as u64;
+        if matches!(
+            line.split_whitespace().next(),
+            Some("session" | "project" | "global" | "capture" | "bind" | "accept")
+        ) {
+            self.metrics.setup += size;
+        }
+        self.batch_bytes = None;
+    }
+
+    pub(crate) fn end_batch(&mut self) {
+        self.batch_bytes = None;
+    }
+    pub(crate) fn batch(&mut self, n: usize) {
+        self.metrics.avoided += (n - 1) as u64;
+        self.batch_bytes = Some(0);
+    }
+
     fn track(&mut self, group: &'static str, value: &str) {
-        if self.threshold == 0 || value.len() > 1024 {
+        if self.threshold == 0 || value.len() > 1024 || tokens(value.len()) <= 2 {
             return;
         }
         let mut item = if let Some(i) = self
@@ -98,17 +138,30 @@ impl Usage {
         item.announced = true;
         Some(item.hint())
     }
-
-    fn tally(&mut self, input: usize, expanded: usize) {
-        self.calls = self.calls.saturating_add(1);
-        self.typed = self.typed.saturating_add(tokens(input));
-        self.expanded = self.expanded.saturating_add(tokens(expanded));
-    }
 }
 
 impl Session {
-    pub(crate) fn record(&mut self, words: &[&str], expanded: usize) {
-        self.usage.tally(words.join(" ").len(), expanded);
+    pub(crate) fn record(&mut self, words: &[&str], expanded: Option<usize>) {
+        let metrics = &mut self.usage.metrics;
+        metrics.calls += 1;
+        if let Some(size) = expanded {
+            let bytes = words.join(" ").len();
+            let marker = if self.plugin { 4 } else { 0 };
+            // Count the batch header once and round the combined request once.
+            metrics.typed += if let Some(total) = &mut self.usage.batch_bytes {
+                let previous = tokens(*total);
+                *total += bytes
+                    + if *total == 0 {
+                        marker + "batch ".len()
+                    } else {
+                        1
+                    };
+                tokens(*total) - previous
+            } else {
+                tokens(bytes + marker)
+            };
+            metrics.expanded += tokens(size);
+        }
         let words = match words {
             ["git" | "pwsh", rest @ ..] => rest,
             _ => words,
@@ -139,30 +192,29 @@ impl Session {
     }
 
     pub fn record_display(&mut self, line: &str, text: &str) {
-        if let Some(body) = line.strip_prefix("expand ") {
-            self.record(&["expand", body], text.len());
-        } else {
-            self.usage.tally(line.len(), text.len());
-        }
+        self.usage.metrics.calls += 1;
+        self.usage
+            .account(&format!("display {line}"), text.len(), self.plugin);
     }
 
     pub(crate) fn usage_command(&mut self, words: &[&str], persistent: bool) -> Result<Plan> {
         let info = match words {
             ["stats", "reset"] if persistent => {
-                self.usage.typed = 0;
-                self.usage.expanded = 0;
-                self.usage.calls = 0;
+                self.usage.metrics = Metrics::default();
                 "counter reset".into()
             }
-            ["stats"] if persistent => {
-                summary(self.usage.calls, self.usage.typed, self.usage.expanded)
-            }
+            ["stats"] if persistent => self.usage.metrics.summary(),
             ["stats", args @ ..] if !args.is_empty() => {
-                let expanded = self
-                    .resolve(args)?
-                    .baseline()
-                    .ok_or("expected an operation")?;
-                summary(1, tokens(args.join(" ").len()), tokens(expanded))
+                let size = self.resolve(args)?.baseline();
+                let input = tokens(args.join(" ").len() + if self.plugin { 4 } else { 0 });
+                Metrics {
+                    calls: 1,
+                    typed: if size.is_some() { input } else { 0 },
+                    expanded: size.map(tokens).unwrap_or_default(),
+                    input,
+                    ..Default::default()
+                }
+                .summary()
             }
             _ if !persistent => {
                 return Err("use stats REQUEST in the CLI, or a persistent session for totals and suggestions".into());

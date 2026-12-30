@@ -1,6 +1,5 @@
 {
   "name": "supertoken-local",
-  "description": "SuperToken plugin for Claude Code, built locally or from a release ZIP.",
   "owner": {
     "name": "SuperToken"
   },
@@ -11,5 +10,8 @@
       "description": "Local @st commands, session clipboard and template expansion in edits. No MCP required.",
       "category": "productivity"
     }
-  ]
+  ],
+  "metadata": {
+    "description": "SuperToken plugin for Claude Code, built locally or from a release ZIP."
+  }
 }

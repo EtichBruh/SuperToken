@@ -26,6 +26,8 @@ pluginhook = "src/hook.rs"
 storage = "src/storage.rs"
 plugintests = "tests/plugin.rs"
 pluginguide = "CODEX-PLUGIN.md"
+claudeguide = "CLAUDE-PLUGIN.md"
+claudetests = "tests/claude.rs"
 
 [aliases]
 recent = "log 5"
@@ -50,6 +52,7 @@ usagefn = "match usage fn"
 hookfn = "match pluginhook fn"
 storagefn = "match storage fn"
 plugincases = "match plugintests fn"
+claudecases = "match claudetests fn"
 
 [text]
 about = "SuperToken expands short, scoped requests into local operations or reusable text."

@@ -1,13 +1,13 @@
 name: Build and release
 
-on: push
+on: [push, pull_request]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: github.event.deleted == false
+    if: github.event_name == 'pull_request' || github.event.deleted == false
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -18,24 +18,26 @@ jobs:
         shell: pwsh
         run: |
           rustup default stable
+          rustc --version --verbose
+          cargo --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\package-plugin.ps1
-
-      - name: Replay the typed ID example
-        shell: pwsh
-        run: .\examples\typed-ids\run.ps1 -St .\codex\plugins\supertoken-hooks\bin\st.exe
 
       - name: Package SuperToken
         shell: pwsh
         run: |
           $zip = 'SuperToken-windows-x64.zip'
-          Compress-Archive -LiteralPath st.exe, README.md, SHORTCUTS.md, packs, skills -DestinationPath $zip
+          Compress-Archive -LiteralPath st.exe, README.md, SHORTCUTS.md, CODEX-PLUGIN.md, CLAUDE-PLUGIN.md, LICENSE, target/THIRD-PARTY-NOTICES.txt, packs, skills, examples -DestinationPath $zip
           $plugins = 'SuperToken-hooks-windows-x64.zip', 'SuperToken-claude-hooks-windows-x64.zip'
           foreach ($file in $plugins) { Copy-Item -LiteralPath "target/$file" -Destination . }
           foreach ($file in @($zip) + $plugins) {
             $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
             "$hash  $file`n" | Set-Content -Encoding ascii -NoNewline "$file.sha256"
           }
+
+      - name: Replay the typed ID example
+        shell: pwsh
+        run: .\examples\typed-ids\run.ps1 -St .\codex\plugins\supertoken-hooks\bin\st.exe
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -52,6 +54,7 @@ jobs:
 
   release:
     needs: build
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write

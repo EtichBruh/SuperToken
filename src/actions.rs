@@ -21,12 +21,9 @@ impl Plan {
     // These strings are for measurement only and never sent to a shell.
     pub(crate) fn baseline(&self) -> Option<usize> {
         Some(match self {
-            Info(_) => return None,
-            Snippet(text) => text.len(),
-            Raw(path) => {
-                format!("[Console]::Write([IO.File]::ReadAllText((Resolve-Path '{path}').Path))")
-                    .len()
-            }
+            Info(_) | Snippet(_) => return None,
+            Raw(path) => format!("gc -Raw '{path}'").len(),
+            Git(args) if args.first().is_some_and(|s| s == "status") => "git status -sb".len(),
             Git(args) => {
                 3 + args
                     .iter()
@@ -40,13 +37,13 @@ impl Plan {
                 data,
                 count,
             } => match *script {
-                FILES => format!("Get-ChildItem -LiteralPath '{path}' -Force -Name"),
+                FILES => format!("ls '{path}' -Force -Name"),
                 MATCH => {
-                    format!("Select-String -LiteralPath '{path}' -SimpleMatch -Pattern '{data}'")
+                    format!("sls -SimpleMatch '{data}' '{path}'")
                 }
-                TAIL => format!("Get-Content -LiteralPath '{path}' -Tail {count}"),
+                TAIL => format!("gc '{path}' -Tail {count}"),
                 _ => format!(
-                    "Get-Content -LiteralPath '{path}' | Select-Object -Skip {} -First {count}",
+                    "gc '{path}' | select -Skip {} -First {count}",
                     data.parse::<u32>().unwrap_or(1).saturating_sub(1)
                 ),
             }
@@ -92,6 +89,7 @@ pub fn checked_file(root: &Path, path: &str) -> Result<std::path::PathBuf> {
 }
 
 fn path_arg(session: &Session, token: &str) -> Result<String> {
+    session.vocab.check_conflict(token)?;
     if let Some(path) = session.vocab.paths.get(token) {
         session.enabled("paths")?;
         return Ok(path.clone());
@@ -235,7 +233,17 @@ pub(crate) fn operation(session: &Session, verb: &str, args: &[&str]) -> Result<
             String::new(),
             number(args.get(1), 20, 2000)?,
         )),
-        "match" if args.len() >= 2 => Ok(pwsh(MATCH, target(args[0])?, args[1..].join(" "), 100)),
+        "match" if args.len() >= 2 => {
+            let pattern = args[1..].join(" ");
+            let pattern = pattern
+                .strip_suffix("\r\n")
+                .or_else(|| pattern.strip_suffix('\n'))
+                .unwrap_or(&pattern);
+            if pattern.is_empty() || pattern.contains(['\r', '\n']) {
+                return Err("match needs a single nonempty line".into());
+            }
+            Ok(pwsh(MATCH, target(args[0])?, pattern.to_owned(), 100))
+        }
         _ => Err(bad()),
     }
 }
@@ -299,7 +307,60 @@ fn native_lines(path: &Path, script: &str, data: &str, count: u32) -> Option<Out
     })
 }
 
+// Drain both pipes concurrently. A hung child must not own a session forever.
+fn child_output(
+    cmd: &mut Command,
+    limit: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::{
+        io::{self, Read},
+        thread,
+        time::{Duration, Instant},
+    };
+    fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<io::Result<Vec<u8>>> {
+        thread::spawn(move || {
+            let mut data = Vec::new();
+            pipe.read_to_end(&mut data)?;
+            Ok(data)
+        })
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = drain(child.stdout.take().unwrap());
+    let stderr = drain(child.stderr.take().unwrap());
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()?
+            && stdout.is_finished()
+            && stderr.is_finished()
+        {
+            return Ok(std::process::Output {
+                status,
+                stdout: stdout
+                    .join()
+                    .map_err(|_| io::Error::other("stdout reader failed"))??,
+                stderr: stderr
+                    .join()
+                    .map_err(|_| io::Error::other("stderr reader failed"))??,
+            });
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("child process exceeded {limit:?}"),
+            ));
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 pub fn run(root: &Path, plan: Plan) -> Result<Output> {
+    let grep = matches!(&plan,Git(args) if args.first().is_some_and(|s|s=="grep"));
     let mut child = match plan {
         Raw(path) => {
             let full = checked_file(root, &path)?;
@@ -347,6 +408,43 @@ pub fn run(root: &Path, plan: Plan) -> Result<Output> {
                     cmd.env_remove(key);
                 }
             }
+            // The Windows sandbox grants trust via protected command-scope config.
+            // Re-create only an explicit grant for this exact canonical root. A
+            // later empty entry resets earlier grants, just like Git itself.
+            let mut trusted = false;
+            let count = std::env::var("GIT_CONFIG_COUNT")
+                .ok()
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or_default();
+            if count <= 1024 {
+                for i in 0..count {
+                    if std::env::var(format!("GIT_CONFIG_KEY_{i}"))
+                        .is_ok_and(|k| k.eq_ignore_ascii_case("safe.directory"))
+                        && let Some(v) = std::env::var_os(format!("GIT_CONFIG_VALUE_{i}"))
+                    {
+                        if v.is_empty() {
+                            trusted = false;
+                        } else if Path::new(&v).is_absolute()
+                            && Path::new(&v).canonicalize().is_ok_and(|p| p == root)
+                        {
+                            trusted = true;
+                        }
+                    }
+                }
+            }
+            if trusted {
+                let display = root.to_string_lossy();
+                let path = display.strip_prefix(r"\\?\").unwrap_or(&display);
+                cmd.arg("-c").arg(format!(
+                    "safe.directory={}",
+                    if cfg!(windows) {
+                        path.replace('\\', "/")
+                    } else {
+                        path.to_owned()
+                    }
+                ));
+            }
+            cmd.args(["-c", "core.quotePath=false"]);
             // check-ignore rejects literal pathspec magic and already takes filenames.
             if args.first().is_none_or(|arg| arg != "check-ignore") {
                 cmd.arg("--literal-pathspecs");
@@ -383,7 +481,8 @@ pub fn run(root: &Path, plan: Plan) -> Result<Output> {
         }
     };
     let name = child.get_program().to_string_lossy().into_owned();
-    let mut result = child.current_dir(root).stdin(Stdio::null()).output();
+    let limit = std::time::Duration::from_secs(30);
+    let mut result = child_output(child.current_dir(root), limit);
     // PowerShell 7 is optional on Windows. The fixed scripts also run in 5.1.
     if cfg!(windows)
         && name == "pwsh"
@@ -393,7 +492,13 @@ pub fn run(root: &Path, plan: Plan) -> Result<Output> {
         for arg in child.get_args() {
             let utf8 = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);";
             match arg.to_str() {
-                Some(script) if script.starts_with('$') => old.arg(format!("{utf8} {script}")),
+                Some(script) if script.starts_with('$') => old.arg(format!(
+                    "{utf8} {}",
+                    script.replace(
+                        "Get-Content -LiteralPath",
+                        "Get-Content -Encoding UTF8 -LiteralPath"
+                    )
+                )),
                 _ => old.arg(arg),
             };
         }
@@ -402,13 +507,17 @@ pub fn run(root: &Path, plan: Plan) -> Result<Output> {
                 old.env(key, value);
             }
         }
-        result = old.current_dir(root).stdin(Stdio::null()).output();
+        result = child_output(old.current_dir(root), limit);
     }
     let out = result.map_err(|e| format!("{name}: {e}"))?;
     Ok(Output {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        code: out.status.code().unwrap_or(1),
+        code: if grep && out.status.code() == Some(1) && out.stderr.is_empty() {
+            0
+        } else {
+            out.status.code().unwrap_or(1)
+        },
     })
 }
 
@@ -429,4 +538,12 @@ pub fn write_new(root: &Path, filename: &str, plan: Plan) -> Result<()> {
     std::fs::File::create_new(dest)
         .and_then(|mut f| f.write_all(text.as_bytes()))
         .map_err(|e| format!("{filename}: {e}"))
+}
+
+#[test]
+fn hanging_child_is_terminated() {
+    let mut cmd = Command::new("pwsh");
+    cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
+    let err = child_output(&mut cmd, std::time::Duration::from_millis(100)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
 }

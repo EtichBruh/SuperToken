@@ -1,5 +1,7 @@
 # SuperToken
 
+Source builds require Rust 1.91 or later and PowerShell 7. Check a binary with `.\st --version`.
+
 **[Install SuperToken Hooks for Codex on Windows](CODEX-PLUGIN.md)** to use `@st` in shell calls and patches, or **[install it for Claude Code](CLAUDE-PLUGIN.md)** to use `@st` in Bash, PowerShell, Write and Edit. The plugin includes a session clipboard, suggestions and batches. It runs locally without an MCP server. The standard CLI and optional MCP setup below remain available separately.
 
 **[Try the checkout example](examples/typed-ids/)**. Four markers expand into 107 lines of Rust. Run `.\examples\typed-ids\run.ps1` to see the patch and verify that the compiler catches a swapped customer and order. The replay works without a Codex account.
@@ -134,6 +136,22 @@ The CLI equivalent is `.\st batch status 'log 3' 'read README.md 1 5'`. Each quo
 
 A batch validates up to 16 read-only requests, then runs them in order. A malformed item rejects the batch before execution. Runtime failures include an exit code and the other items still run. Empty results are labeled. Identical bodies appear once, so `[2 work] = [1]` refers to item 1. Split a batch if its combined output exceeds 64 KiB. Definitions, captures, nested batches and file writes must be separate calls.
 
+### Interpolate words into text and edits
+
+In a hooked Codex or Claude shell, send these as two separate requests.
+
+```text
+@st session text myString the checkout
+@st $"echo {myString}"
+```
+
+The second request returns `echo the checkout` as text. It never evaluates the result as shell code. The marker must start the command. In an ordinary terminal use `.\st fmt 'Hello {player}'` in a project with a player word. Session words belong to their host.
+
+- `@st fmt Hello {myString}` is the unquoted equivalent. Double braces produce literal braces. Slots support text, captured results, paths and templates such as `{struct Player}`. Commands and nested expansions are rejected or left as data.
+- Use `@st fill match engine {term}` to insert a value into one argument of a typed operation. The value cannot create another command. The existing `@term` syntax still works.
+- In an added patch line use `+@st fmt // Generated for {myString}`. In Claude Write or Edit omit the patch plus sign. A captured value can go directly into an edit without returning its entire contents to the model.
+- For literal searches `@st match engine "fn resolve"` removes one pair of surrounding quotes. Inner spaces are preserved, including in multiline batches. A single terminal line break on a captured search term is ignored.
+
 ### Reuse output without sending it twice
 
 Send `capture header read README.md 1 4` to `st`. It returns a short confirmation. Then send `expand Notes — @header` to `display`. The client gets the saved text once and may render an inline view with a copy button. Use `display` only when the user needs the result. If it's already visible, there's no need to echo it again.
@@ -144,7 +162,17 @@ Use `@@` for a literal at sign. Expansion runs once. For typed arguments try `se
 
 Use `stats` in a running session for totals or `stats reset` to start counting again. Use `.\st stats read engine 1 4` in this checkout to estimate a single request without executing it.
 
-The estimate compares the short request with a representative Git command, PowerShell command or expanded snippet. It rounds each side up at four UTF-8 bytes per token. This is a rough input estimate, especially for code and non-English text. Negative savings mean the shortcut was longer. Counts include successful operations, display results and individual batch items. Setup, binding, capture, tool descriptions, wrappers, hints and returned command output are excluded. A new process starts at zero. Use actual provider usage for cost accounting.
+The CLI estimates a single operation. Plugin totals follow the chat and workspace in SQLite. MCP totals last until the server exits or the session is cleared. Version 0.3 starts a new accounting series and preserves prior Codex session vocabulary.
+
+| Field | What it measures |
+|---|---|
+| Commands | Approximate typed input against a short equivalent command. Includes the plugin marker and one batch header. Negative savings are possible. |
+| Input and setup | Request input, with definitions, bindings, captures and acceptance also shown as a subset. Excludes stats, help and suggestion controls. |
+| Returned | Successful result bytes, including displayed snippets. Returning an expansion earns no automatic savings credit. |
+| Calls combined | Extra shell round trips avoided by batching. |
+| Proposed edits | Plugin marker bytes versus expanded bytes, including indentation and patch prefixes. Excludes escaped markers and unchanged context. A proposal may still be declined. |
+
+Estimates use four UTF-8 bytes per token with rounding. The fields measure different costs and should not be added together. They exclude transport, startup, model reasoning and retries. They do not measure a provider bill. Use `stats reset` for fresh counters or `session clear` to remove session words and statistics. The plugin also maintains separate Git hint counters.
 
 ### Learn from repetition
 
@@ -162,7 +190,7 @@ Look for a hint like `2x aliases "read engine" → accept 1 NAME`. Use the numbe
 - `suggest N` sets the threshold to an integer of at least two. `suggest` lists candidates. `suggest off` clears the history and stops tracking.
 - Prefixes include a verb and path or Git ref for reads, searches and comparisons. Other multiword built-ins are matched in full. Existing equivalent words are skipped.
 - Repeating the same literal `expand` body of at least 16 bytes without `@` can suggest a text word. Exact snippets stay unchanged. Hints appear on a subsequent Git or PowerShell result, a batch or explicit `suggest`.
-- Tracking holds up to 64 recent candidates of at most 1 KiB each in this process. It cannot observe ordinary chat messages, other tools or shell history. It never writes suggestions to a dictionary on disk.
+- Tracking holds up to 64 recent candidates of at most 1 KiB each in the session. It cannot observe ordinary chat messages, other tools or shell history. It never writes suggestions to a dictionary on disk.
 
 ## Global and project dictionaries
 
@@ -179,9 +207,9 @@ New-Item -ItemType Directory -Force "$HOME/.supertoken" | Out-Null
 [IO.File]::Copy((Resolve-Path .\packs\global.toml).Path, "$HOME/.supertoken/dictionary.toml", $false)
 ```
 
-Edit a dictionary directly to rename, update or remove an entry. Each file must be a regular file up to 1 MiB. MCP checks both files on each request. Fix invalid TOML and retry. Existing captures and session words survive reloads. Project entries override global entries of the same kind, and existing session entries take precedence. Built-in words are reserved. Cross-group name collisions are errors. Set `SUPERTOKEN_DICTIONARY` to select another user file or to an empty string to disable it.
+Edit a dictionary directly to rename, update or remove an entry. Each file must be a regular file up to 1 MiB. MCP checks both files on each request. Fix invalid TOML and retry. Existing captures and session words survive reloads. Project entries override global entries of the same kind, and existing session entries take precedence. Built-in words are reserved. Cross-group collisions between project and global files disable the ambiguous word. Use `list` or `find` to see both locations. Duplicate values added in the same scope and group are rejected with the existing name. Different scopes can intentionally share a definition. Concurrent writes to a dictionary are serialized. Set `SUPERTOKEN_DICTIONARY` to select another user file or to an empty string to disable it.
 
-Words are case-sensitive ASCII identifiers. Paths resolve from the workspace root. Use `./src` for a literal directory named `src`. Keep private information out of shared dictionaries. Use trusted workspaces only. The tool uses the host's permissions and buffers command output. MCP accepts up to 8 KiB per request and returns up to 64 KiB of text. Captures reject warnings and oversized output. Results may reach the model via the client.
+Words are case-sensitive ASCII identifiers. Paths resolve from the workspace root. Use `./src` for a literal directory named `src`. Keep private information out of shared dictionaries. Use trusted workspaces only. The tool uses the host's permissions and buffers command output. Git and PowerShell child processes have a 30-second timeout. The CLI write destination is a literal path. MCP accepts up to 8 KiB per request and returns up to 64 KiB of text. Captures reject warnings and oversized output. Results may reach the model via the client.
 
 ## Development
 
