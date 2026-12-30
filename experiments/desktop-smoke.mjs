@@ -44,6 +44,11 @@ try {
         async function call(line,tool='st'){
             const reply=await request('mcpServer/tool/call',{...params,tool,arguments:{line}});
             const result=reply.result??reply;
+            if (line === 'expand st_probe_7834') {
+                const copies = JSON.stringify(reply).split('st_probe_7834').length - 1;
+                console.log(tool, 'app-server payload copies:', copies, Object.keys(result));
+                assert.equal(copies,1);
+            }
             const text=result.content[0].text.trim();
             assert.ok(!result.isError,text);
             console.log(line,'=>',text.slice(0,200));
@@ -51,6 +56,12 @@ try {
         }
         const workspace=await call('workspace');
         assert.equal(resolve(workspace.replace(/^\\\\\?\\/,'')).toLowerCase(),cwd.toLowerCase());
+        if (!demo) {
+            for (const tool of ['st','display']) await call('expand st_probe_7834',tool);
+            assert.match(await call('bind codefn match engine fn -- refresh'), /fn refresh/);
+            assert.match(await call('batch\ncodefn resolve\nserverfn st'), /async fn st/);
+            assert.match(await call('batch srcdiff testdiff vocabdiff'), /\[3 vocabdiff\]/);
+        }
         if (process.argv.includes('--global')) {
             assert.match(await call('preview indexcheck'), /--check/);
             assert.equal(await call('last'), await call('log 1'));

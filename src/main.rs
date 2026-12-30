@@ -26,8 +26,7 @@ fn cli() -> Result<i32> {
             Ok(0)
         }
         _ => {
-            let plan = session.request(request, false)?;
-            let out = supertoken::run(session.root(), plan)?;
+            let out = session.execute(request, false)?;
             if let Err(e) = io::stdout().write_all(out.stdout.as_bytes())
                 && e.kind() != io::ErrorKind::BrokenPipe
             {

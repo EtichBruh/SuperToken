@@ -1,5 +1,6 @@
 //! Shared, user and project vocabulary with optional session-local additions.
 mod actions;
+mod dispatch;
 pub use actions::{Output, Plan, run, write_new};
 
 use serde::Deserialize;
@@ -69,6 +70,8 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
 
 const GROUPS: [&str; 6] = ["git", "pwsh", "paths", "aliases", "text", "boilerplate"];
 const CONTROLS: &[&str] = &[
+    "batch",
+    "bind",
     "groups",
     "list",
     "find",
@@ -92,6 +95,8 @@ Dictionary: ~/.supertoken/dictionary.toml, then .supertoken.toml in the root
 Optional group prefix, e.g. git changed main or pwsh read ./file 1 5.
 CLI only: write FILE TEMPLATE [NAME] (create new) | mcp (stdio)
 Define: project|global|session GROUP WORD VALUE (session requires MCP)
+bind [SCOPE] NAME VERB ... [-- ARGS] (default session, CLI needs project or global)
+batch WORD WORD (CLI: quote each multiword request, MCP: batch then one per line)
 MCP session: use GROUP... | leave GROUP...
 MCP clipboard: capture WORD REQUEST (save exact output in the text group)
 Inline text: expand TEXT with @word references and @@ for a literal at sign

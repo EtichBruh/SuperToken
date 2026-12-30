@@ -1,147 +1,155 @@
 # SuperToken
 
-Local Rust tool for short, composable requests in PowerShell and Codex. The same resolver drives the CLI and an optional persistent MCP process. Git and PowerShell requests read the workspace. The CLI can also create a new file from a snippet.
+SuperToken is a local Rust tool that gives coding agents reusable words for Git queries, PowerShell reads and code snippets. Its goal is to spend fewer tokens repeating commands and fewer tool calls waiting for results.
 
-## Try it now
+Suppose an agent keeps checking which player files changed since `main`. Give the path a name and bind the part of the command that stays the same.
 
-For Windows x64, download `SuperToken-windows-x64.zip` and its `.sha256` file from GitHub Releases. Compare `(Get-FileHash .\SuperToken-windows-x64.zip).Hash` with the checksum, then extract the ZIP. Run `.\st.exe list` in the extracted folder or `.\st.exe --root C:\path\to\project status` for a checkout. The project examples below use the source checkout and demo.
+| What the agent sends | What SuperToken does |
+|---|---|
+| `project paths player Game/Entities/Player/Player.cs` | Adds a path to the project's dictionary. |
+| `bind project changes changed main -- player` | Runs the equivalent of `git diff --name-only main...HEAD -- Game/Entities/Player/Player.cs` and saves `changes = "changed main"` on success. |
+| `changes player` | Runs the same query against the current checkout. |
+| `changes` | Runs it across the whole checkout. |
 
-The [release workflow](.github/workflows/release.yml) tests and packages each branch or tag push except deletions. The default branch produces regular releases. Other refs produce prereleases. Each successful run uses a separate `build-<run-id>-<attempt>` tag at the pushed commit. The publishing job needs permission to write repository contents.
+The dictionary lives in the repository so a teammate can use the same words after pulling it. Short names are ordinary text. They don't change the model's tokenizer. The model still pays for the output it reads, and full patches can cost more than the commands that requested them.
 
-First [build the tool and demo](#build-a-fresh-checkout). Then try these commands in PowerShell 7 from the project root.
+## Quick start on Windows
+
+### 1. Get the executable
+
+Open PowerShell 7. Choose **one** option.
+
+**Download** the Windows x64 ZIP and matching checksum from [Releases](https://github.com/EtichBruh/SuperToken/releases/latest). Open the folder containing both downloads and run these commands.
 
 ```powershell
-.\st list
-.\st read engine 1 10
-.\st match engine "pub fn resolve"
-.\st record Player
-.\st --root target/demo changed main player
-.\st --root target/demo diff dev player
+$zip = 'SuperToken-windows-x64.zip'
+$expected = (Get-Content "$zip.sha256" -Raw).Split(' ')[0]
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
+Expand-Archive $zip -DestinationPath SuperToken
+Set-Location SuperToken
 ```
 
-**Try this prompt in a Codex chat opened in this folder.**
-
-> Use SuperToken via PowerShell. Discover the aliases under target/demo, compare the player against main and dev, read its definition, and render an IPlayer interface. Show the short calls you chose and what changed. Leave the files alone.
-
-The [demo script](demo.ps1) creates an isolated Git checkout under `target/demo` with branches `main`, `dev` and `topic`. The current branch adds a player level. The world file exists on dev but not main. Compare `changed main world` with `changed dev world` to see why the branch matters.
-
-## Build a fresh checkout
-
-Requirements are a current stable Rust toolchain with Cargo, Git and PowerShell 7 (`pwsh` on PATH). The first build fetches pinned crates. The runtime has no registry or model dependency.
+**Or build from source** with Git and [stable Rust](https://rustup.rs/). Use this route for unreleased changes.
 
 ```powershell
+git clone https://github.com/EtichBruh/SuperToken.git
+Set-Location SuperToken
 .\build.ps1 -Test
-.\demo.ps1
 ```
 
-Use `.\build.ps1 -Test -Offline` once the crates are cached. Cargo users can run `cargo test --locked` and `cargo build --release --locked` directly. The PowerShell script also copies the binary to the project root and saves logs in `target/logs`. Stop any running MCP copy before replacing the binary on Windows. The demo refuses to replace a directory. Use `.\demo.ps1 -Name demo2` for another checkout.
+### 2. Try a command
 
-## How to use it
-
-The working directory is the workspace unless you pass `--root DIR` before the request. Point it at a trusted checkout. You can also invoke this executable by absolute path in another project's root. Use `list aliases` and `list paths` after switching projects. See [SHORTCUTS.md](SHORTCUTS.md) for all operations.
+Stay in the extracted folder or source checkout. These examples need no Codex account or dictionary.
 
 ```powershell
-.\st --root target/demo list aliases
-.\st --root target/demo preview changes player
-.\st --root target/demo changes player
-.\st --root target/demo stat main world
-.\st --root target/demo showplayer
-.\st --root target/demo interface IPlayer
+.\st struct Player
+.\st read README.md 1 4
+.\st batch 'find changed' 'list boilerplate'
 ```
 
-Here `changes` expands to `changed main` and `player` supplies the path. Git runs again on each call. The three-dot comparison covers committed changes from the merge base to HEAD. Use `work` and `staged` for uncommitted changes. A successful empty diff has no CLI output.
+You should see a Rust struct, four lines from this README and two labeled results. File operations require `pwsh` on PATH. Git requests require Git and a repository at the workspace root.
 
-### Global and project dictionaries
+### 3. Use your own project
 
-The CLI and MCP server both load `~/.supertoken/dictionary.toml` for the current user. To install the [starter dictionary](packs/global.toml) once, run this from the checkout or extracted ZIP.
+The current directory is the default workspace. Point `--root` at a trusted checkout to use a different one. Replace the example path.
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME/.supertoken" | Out-Null
-[IO.File]::Copy((Resolve-Path .\packs\global.toml).Path, "$HOME/.supertoken/dictionary.toml", $false)
-.\st list aliases
+$repo = 'C:\path\to\your\project'
+.\st --root $repo status
+.\st --root $repo bind project history5 log 5
+.\st --root $repo history5
 ```
 
-The copy refuses to overwrite an existing dictionary. Merge new entries by hand if needed. Try `last`, `indexstat`, `indexcheck`, `tracked` or `readme 1 5`. Entries under `[text]` such as `stagefiles` return literal command text for review. Keep private data out of shared dictionaries.
+The second command prints up to five commits and adds `history5` to `.supertoken.toml` in that checkout. Inspect the change and commit the file to share it. Skip the last two commands if you only want to check status.
 
-Add words from the CLI or MCP using the scope as the command. Omit `.\st` in MCP.
+**You can stop here for CLI use.** A coding agent with shell access can invoke the same executable directly.
 
-```powershell
-.\st project aliases changes changed main
-.\st global aliases shortlog log 3
-```
+### 4. Optional — connect Codex or ChatGPT Desktop
 
-For temporary words use `session text term Level` in MCP. The four groups are `aliases`, `paths`, `text` and `boilerplate`. Commands add new words. Edit the corresponding file to change or remove an existing word. Quote a CLI value containing repeated spaces. MCP keeps the value after the third word, including line breaks.
-
-Project entries override global entries of the same name and group. Existing session words keep precedence when a matching entry appears on disk. Built-in names stay reserved and collisions across groups are errors. Paths resolve in the active workspace. Set `SUPERTOKEN_DICTIONARY` to an alternate file or an empty string to disable the user layer. Each file must be a regular file up to 1 MiB. MCP checks both files on every request and reloads changes automatically. Invalid edits return an error until corrected.
-
-Create `.supertoken.toml` in the selected root, or see [this project's configuration](.supertoken.toml). All sections are optional.
-
-```toml
-[paths]
-player = "Game/Entities/Player/Player.cs"
-
-[aliases]
-changes = "changed main"
-showplayer = "read player"
-
-[text]
-notice = "Generated from the service contract."
-
-[boilerplate]
-interface = "public interface {{name}} {}\n"
-```
-
-Words are case-sensitive ASCII identifiers. They must be unique across groups. An alias starts with a built-in verb and may bind some initial arguments. Use path words for spaces and `./src` to reference a literal directory named `src`. The CLI accepts quoted filenames. Paths stay relative to the root. Alias definitions cannot introduce arbitrary executable commands.
-
-- `.\st record Player` renders a bundled C# record. `.\st struct Player` renders a Rust struct.
-- `.\st write Player.cs record Player` creates a UTF-8 file in an existing directory and refuses to overwrite anything.
-- `.\st expand 'Project description — @about'` inserts local text. Type `@@` for a literal at sign. Expansion runs once and only on explicit request. Snippet output preserves its own line endings.
-- CLI configuration is read on each invocation. MCP keeps session words, captures and group settings across file edits.
-
-### ChatGPT desktop and Codex
-
-For the proposed plain-text tool and the offline replay, see [Native SuperToken input in Codex](CODEX-NATIVE.md).
-
-The ChatGPT desktop app and CLI on the same host share [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp). For a first installation on Windows, run these commands after building.
+With the Codex CLI installed, run these commands from the same folder as `st.exe`. This first-time setup copies the executable to a stable location and [registers a local MCP server](https://developers.openai.com/codex/mcp/).
 
 ```powershell
 $bin = Join-Path $env:LOCALAPPDATA 'SuperToken/bin'
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
-Copy-Item -LiteralPath .\st.exe -Destination $bin
+Copy-Item .\st.exe -Destination $bin
 codex mcp add supertoken -- (Join-Path $bin 'st.exe') mcp
 codex mcp get supertoken
 ```
 
-Open a fresh local chat and ask the `st` tool for `workspace` to confirm its root. If discovery is stale, reopen the desktop app. Rebuilding the checkout does not update the installed copy automatically. Unregister with `codex mcp remove supertoken`.
+Open a fresh local chat in a project and try this prompt.
 
-For optional usage guidance, copy [skills/supertoken](skills/supertoken/SKILL.md) into your Codex skills directory as `supertoken/SKILL.md`. The default location is `~/.codex/skills`.
+> Use SuperToken's st tool to run `workspace`. If the root is correct, send `batch status log` in one call.
 
-The client starts the executable. Running `st mcp` directly waits for protocol messages. Both tools take a string field called `line`. Use `st` for operations. Use `display` to show the expanded text or snippet as a result. For example, ask a new Codex chat in this workspace to run the following.
+If the tools are missing, reopen the desktop app. The client starts the server. Starting `.\st mcp` by hand waits for protocol messages. For automatic usage guidance, copy the [supertoken skill](skills/supertoken/SKILL.md) to `~/.codex/skills/supertoken/SKILL.md`.
 
-> Use SuperToken's st tool with `capture excerpt read engine 1 4`, then use its display tool with `expand Source excerpt — @excerpt`. Don't repeat the code if the client shows the result.
+**Updates** require stopping the old server, replacing the installed executable and reopening the client. Dictionary edits load on the next request. To unregister the server run `codex mcp remove supertoken`.
 
-`display` accepts snippets, captured names and explicit expansions. It cannot run commands. It returns plain text and advertises a [local inline MCP Apps view](https://developers.openai.com/plugins/build/chatgpt-ui) with a copy button. Rendering depends on the client. A tool result is separate from the assistant's final message. The server cannot rewrite that message or unrelated tools.
+## How requests work
 
-For another test, use the desktop-owned fixture under `target/desktop-demo` as the workspace. On a new machine create it with `.\demo.ps1 -Name desktop-demo`. Send these requests to `st` separately, in order.
+1. **Look up the word.** Use `find change`, `list aliases` or `list paths` to discover what's available. Use `preview changes player` to see the resolved operation without running Git.
+2. **Resolve arguments.** An alias supplies a built-in verb and optional initial arguments. Remaining words supply paths, counts or search text. The resolver validates these values and checks enabled groups.
+3. **Run locally.** Git receives arguments directly. PowerShell receives values separately from fixed scripts. Snippets render as text. Arbitrary shell commands stored in the dictionary remain literal text.
+4. **Return the result.** A query reads current data each time. Use `capture` to save an exact snapshot in a running MCP session.
+
+SuperToken handles explicit requests only. It cannot intercept unrelated tool calls or rewrite an assistant's final message. MCP wraps each request in a single string field called `line`. The examples below show its value.
+
+### Define and run in one call
 
 ```text
-list paths
-session aliases names changed main
-names player
-capture header read player 1 1
-expand Reuse this definition — @header
-leave paths
-names player
-use paths
-names player
+bind delta changed main -- player
 ```
 
-The call after `leave paths` should fail. `capture` stores a successful request's output without returning the full body to the model. `session` defines a path, alias, text or boilerplate entry by value. Session changes live only for that server process. Use a separate process per workspace. MCP writes only dictionary entries via `project` and `global`. Requests are limited to 8 KiB and displayed output to 64 KiB. Capture rejects larger values or warnings. The `expand` command accepts multiline content and preserves spacing. To insert text in a typed argument use `session text term Level` followed by `fill match player @term`. Each expanded value stays in its original argument slot.
+This runs `changed main player`. Only `changed main` is saved, so `delta world` works with a different path. Without `--` the entire request is saved. The default scope is the current MCP session. To persist, use `bind project delta changed main -- player` or `bind global lastfive log 5`. The CLI requires an explicit persistent scope. Choose a new name. Failed operations don't add an alias.
 
-Run `node experiments/desktop-smoke.mjs` as the installing Windows user to verify both registered tools in two ephemeral Codex app-server threads. Add `--global` to test the starter dictionary in both checkouts. This calls tools directly and never starts a model turn.
+### Batch independent reads
 
-### Scope
+In this source checkout, ask for all three unstaged diffs with one tool call.
 
-Use the host's normal permissions and inspect unfamiliar bindings with `preview`. SuperToken has no independent sandbox. It runs the installed Git and PowerShell against trusted local files. Tool results can include private content and can reach the model via the calling client. Only use it with data appropriate for that client. Git and PowerShell stdout and stderr are buffered before returning results.
+```text
+batch srcdiff testdiff vocabdiff
+```
 
-This build uses explicit requests. Automatic repetition mining, global output interception, remote libraries and cost measurements on live model sessions remain future work. [PLAN.md](PLAN.md) and [ARCHITECTURE.md](ARCHITECTURE.md) describe the broader design.
+For requests with arguments, send a single multiline value to `st`.
+
+```text
+batch
+status
+log 3
+read README.md 1 5
+```
+
+The CLI equivalent is `.\st batch status 'log 3' 'read README.md 1 5'`. Each quoted item is split into words, so use a path binding for filenames with spaces.
+
+A batch validates up to 16 read-only requests, then runs them in order. A malformed item rejects the batch before execution. Runtime failures include an exit code and the other items still run. Empty results are labeled. Identical bodies appear once, so `[2 work] = [1]` refers to item 1. Split a batch if its combined output exceeds 64 KiB. Definitions, captures, nested batches and file writes must be separate calls.
+
+### Reuse output without sending it twice
+
+Send `capture header read README.md 1 4` to `st`. It returns a short confirmation. Then send `expand Notes — @header` to `display`. The client gets the saved text once and may render an inline view with a copy button. Use `display` only when the user needs the result. If it's already visible, there's no need to echo it again.
+
+Use `@@` for a literal at sign. Expansion runs once. For typed arguments try `session text term Player` followed by `fill match README.md @term`. Snippet templates such as `record Player` work without a project file. The CLI can also create a new file with `.\st write Player.cs record Player` and refuses to overwrite an existing one.
+
+## Global and project dictionaries
+
+| Scope | Storage | Example |
+|---|---|---|
+| `project` | `.supertoken.toml` in the workspace root | `project paths player Game/Player.cs` |
+| `global` | `~/.supertoken/dictionary.toml` | `global aliases shortlog log 3` |
+| `session` | Memory of the current MCP server | `session text term Player` |
+
+The four editable groups are `paths`, `aliases`, `text` and `boilerplate`. See the [project dictionary](.supertoken.toml) and [starter pack](packs/global.toml). To install the optional starter pack once, run this from the extracted ZIP or checkout. It refuses to overwrite your existing file.
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME/.supertoken" | Out-Null
+[IO.File]::Copy((Resolve-Path .\packs\global.toml).Path, "$HOME/.supertoken/dictionary.toml", $false)
+```
+
+Edit a dictionary directly to rename, update or remove an entry. Each file must be a regular file up to 1 MiB. MCP checks both files on each request. Fix invalid TOML and retry. Existing captures and session words survive reloads. Project entries override global entries of the same kind, and existing session entries take precedence. Built-in words are reserved. Cross-group name collisions are errors. Set `SUPERTOKEN_DICTIONARY` to select another user file or to an empty string to disable it.
+
+Words are case-sensitive ASCII identifiers. Paths resolve from the workspace root. Use `./src` for a literal directory named `src`. Keep private information out of shared dictionaries. Use trusted workspaces only. The tool uses the host's permissions and buffers command output. MCP accepts up to 8 KiB per request and returns up to 64 KiB of text. Captures reject warnings and oversized output. Results may reach the model via the client.
+
+## Development
+
+- [Command reference](SHORTCUTS.md) · [Design goals](PLAN.md) · [Architecture](ARCHITECTURE.md) · [Native tool experiments](CODEX-NATIVE.md)
+- After the first build, run `.\build.ps1 -Test -Offline` with cached dependencies. Logs are in `target/logs`. Cargo users can run `cargo test --locked` and `cargo build --release --locked`.
+- Run `.\demo.ps1` once to create an isolated Git checkout. Try `.\st --root target/demo changes player` and `.\st --root target/demo showplayer`. Use `.\demo.ps1 -Name desktop-demo` as the installing Windows user before running `node experiments/desktop-smoke.mjs`. Add `--global` to check the starter pack.
+- The [release workflow](.github/workflows/release.yml) packages successful pushes to branches and tags. The default branch produces regular Windows x64 releases. Other refs produce prereleases. Publishing requires repository contents write permission.

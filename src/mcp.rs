@@ -36,8 +36,13 @@ fn display_meta() -> MetaObject {
 #[tool_handler]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
-            .with_instructions("SuperToken operates in the current local workspace. Use st for lookups and capture. Use display for a user-facing snippet or expanded answer. Only reference known text names. If the client omits the inline view, the result also contains plain text.")
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build(),
+        )
+        .with_instructions("Use st for local requests. Use display for visible snippets.")
     }
 
     async fn list_resources(
@@ -68,7 +73,7 @@ impl ServerHandler for Server {
 
 #[tool_router]
 impl Server {
-    #[tool(description="Display an expanded answer or code snippet inline. Use line 'expand TEXT with @word', a saved text word or 'struct Player'. For a command, first use st capture WORD REQUEST, then display WORD.", meta=display_meta())]
+    #[tool(description="Display a snippet, captured word or expand TEXT with @word.", meta=display_meta())]
     fn display(&self, Parameters(input): Parameters<Request>) -> Result<String, String> {
         if input.line.len() > 8192 || input.line.contains('\0') {
             return Err("invalid display request".into());
@@ -88,79 +93,18 @@ impl Server {
     }
 
     #[tool(
-        description = "Local Git, PowerShell and snippets. find WORD, preview REQUEST, read PATH START COUNT, changed REF PATH. Define with session|project|global GROUP WORD VALUE. Project/global write dictionaries. capture WORD REQUEST, expand TEXT with @word, fill VERB ARGS."
+        description = "Git, PowerShell, snippets. find WORD, batch WORD WORD or batch then one request per line. bind [SCOPE] NAME VERB ... [-- ARGS] saves after success. session|project|global GROUP WORD VALUE (last two write files). capture NAME REQUEST, expand @NAME."
     )]
     async fn st(&self, Parameters(input): Parameters<Request>) -> Result<String, String> {
-        if input.line.len() > 8192 || input.line.contains('\0') {
-            return Err("expected up to 8192 bytes without NUL".into());
-        }
-        let body = input
-            .line
-            .trim_start_matches([' ', '\t'])
-            .strip_prefix("expand")
-            .and_then(|s| s.strip_prefix(char::is_whitespace));
-        let mut args: Vec<_> = input.line.split_whitespace().collect();
-        let definition = matches!(
-            args.as_slice(),
-            ["session" | "global" | "project", _, _, _, ..]
-        );
-        if definition {
-            // Keep the entire value after the three header words, including indentation.
-            let mut line = input.line.as_str();
-            for word in &args[..3] {
-                line = &line.trim_start()[word.len()..];
-            }
-            args.truncate(3);
-            args.push(line.strip_prefix(char::is_whitespace).unwrap_or_default());
-        }
-        if !definition && body.is_none() && input.line.contains(['\r', '\n']) {
-            return Err(
-                "expected up to 8192 bytes. Only definitions and expand accept multiline text"
-                    .into(),
-            );
-        }
-
-        let (root, plan, capture) = {
-            let mut session = self.0.lock().map_err(|_| "session unavailable")?;
-            session.refresh()?;
-            let (plan, capture) = match args.as_slice() {
-                ["capture", name, rest @ ..] => (session.resolve(rest)?, Some(*name)),
-                ["expand", ..] => (
-                    session.resolve(&["expand", body.unwrap_or_default()])?,
-                    None,
-                ),
-                _ => (session.request(&args, true)?, None),
-            };
-            (session.root().to_owned(), plan, capture)
-        };
-        let out = tokio::task::spawn_blocking(move || supertoken::run(&root, plan))
-            .await
-            .map_err(|e| e.to_string())??;
-        if let Some(name) = capture
-            && out.code == 0
-        {
-            if out.stdout.len() > 65536 || !out.stderr.is_empty() {
-                return Err("capture requires at most 64 KiB of stdout and no stderr".into());
-            }
-            let saved = self
-                .0
+        let session = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            session
                 .lock()
                 .map_err(|_| "session unavailable")?
-                .request(&["session", "text", name, &out.stdout], true)?;
-            return Ok(saved.preview());
-        }
-        let mut text = out.stdout + &out.stderr;
-        if text.len() > 65536 {
-            text.truncate(text.floor_char_boundary(65536));
-            text.push_str("\n[truncated at 64 KiB]");
-        }
-        if out.code != 0 {
-            Err(format!("exit {}\n{text}", out.code))
-        } else if text.is_empty() {
-            Ok("(empty)".into())
-        } else {
-            Ok(text)
-        }
+                .line(&input.line)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 }
 

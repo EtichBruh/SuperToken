@@ -33,6 +33,14 @@ fn stdio_client_can_discover_and_reuse_words() {
         let mut line = String::new();
         output.read_line(&mut line).unwrap();
         let response: Value = serde_json::from_str(&line).unwrap();
+        if method == "tools/call" {
+            let result = &response["result"];
+            assert_eq!(result["content"].as_array().unwrap().len(), 1);
+            assert!(result.get("structuredContent").is_none());
+            if line.contains("st_probe_7834") {
+                assert_eq!(line.matches("st_probe_7834").count(), 1);
+            }
+        }
         assert_eq!(response["id"], id, "{response}");
         assert!(response.get("error").is_none(), "{response}");
         if method == "initialize" {
@@ -73,6 +81,13 @@ fn stdio_client_can_discover_and_reuse_words() {
             .unwrap()
             .contains("pub struct Player")
     );
+    for name in ["st", "display"] {
+        let probe = request(
+            "tools/call",
+            json!({"name":name,"arguments":{"line":"expand st_probe_7834"}}),
+        );
+        assert_eq!(probe["content"][0]["text"], "st_probe_7834");
+    }
     let denied = request(
         "tools/call",
         json!({"name":"display","arguments":{"line":"status"}}),
@@ -108,6 +123,29 @@ fn stdio_client_can_discover_and_reuse_words() {
     );
     call("read sample\nstatus", true);
     call("session paths sample some source.txt", false);
+    assert_eq!(call("bind top read sample -- 1 1", false), "alpha");
+    assert_eq!(call("top 2 1", false), "beta");
+    call("bind top read sample", true);
+    call("bind miss read missing.txt", true);
+    call("preview miss", true);
+    assert_eq!(call("bind project headrow read sample 1 1", false), "alpha");
+    assert_eq!(
+        call("batch headrow headrow", false).replace("\r\n", "\n"),
+        "[1 headrow]\nalpha\n[2 headrow] = [1]"
+    );
+    let many = call("batch\ntop 1 1\ntop 2 1\nlist paths", false);
+    assert!(many.contains("alpha") && many.contains("beta") && many.contains("paths sample"));
+    call("batch\nproject text danger no\nheadrow", true);
+    call("danger", true);
+    call("batch\nbatch headrow headrow", true);
+    call("batch", true);
+    call(&format!("batch {}", "headrow ".repeat(17)), true);
+    call("batch headrow\ntop 1 1", true);
+    call("leave pwsh", false);
+    call("batch headrow top", true);
+    call("use pwsh", false);
+    let failed = call("batch\nread missing.txt\ntop 2 1", true);
+    assert!(failed.contains("exit 2") && failed.contains("beta"));
     assert_eq!(call("fill match sample @query", false), "1: alpha");
     call("session aliases second read sample 2 1", false);
     assert_eq!(call("second", false), "beta");

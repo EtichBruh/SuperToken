@@ -20,6 +20,7 @@ shortcuts = "SHORTCUTS.md"
 build = "build.ps1"
 workflow = ".github/workflows/release.yml"
 view = "ui/result.html"
+dispatch = "src/dispatch.rs"
 
 [aliases]
 recent = "log 5"
@@ -39,6 +40,7 @@ stagedtests = "staged tests"
 indexcheck = "inspect check"
 indexstat = "inspect stat"
 guide = "read shortcuts"
+dispatchfn = "match dispatch fn"
 
 [text]
 about = "SuperToken expands short, scoped requests into local operations or reusable text."

@@ -6,6 +6,8 @@ Run `.\st` from this folder, or `..\st --root ..` from `src`. The executable is 
 |---|---|
 | `groups`, `list [group]`, `find words` | Show group state, list available names or filter the catalog |
 | `preview REQUEST` | Inspect a resolved request without dispatch |
+| `bind [SCOPE] NAME VERB ... [-- ARGS]` | Run and save the prefix on success. MCP defaults to session. The CLI needs project or global. |
+| `batch srcdiff testdiff vocabdiff` | Up to 16 reads. For multiword items use one line each after a standalone `batch` in MCP, or quote each CLI item. |
 | `files [path]` | PowerShell Get-ChildItem, sorted immediate children including hidden entries |
 | `read path [start] [count]` | Get-Content slice from line 1 by default, up to 40 lines by default |
 | `tail path [count]` | Get-Content -Tail, default 20 lines |
@@ -34,7 +36,7 @@ Run `list paths` for filenames or `read vocab 1 80` for the shared dictionary. T
 
 | Request | Purpose |
 |---|---|
-| `corefn refresh`, `serverfn display`, `actionfn run` | Locate Rust functions. Omit the name to list matches. |
+| `corefn refresh`, `serverfn display`, `actionfn run`, `dispatchfn bind` | Locate Rust functions. Omit the name to list matches. |
 | `coregrep Vocabulary`, `servergrep capture` | Search the resolver or MCP server for literal text. |
 | `cases scoped`, `mcpcalls` | Find local test functions or MCP test calls. |
 | `srcdiff`, `testdiff`, `vocabdiff` | Review unstaged source, test or dictionary changes. |

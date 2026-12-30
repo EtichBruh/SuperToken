@@ -1,0 +1,195 @@
+use crate::{Output, Result, Session, Vocabulary, run};
+use std::fmt::Write;
+
+const LIMIT: usize = 64 * 1024;
+const MAX_BATCH: usize = 16;
+
+fn bounded(mut text: String) -> String {
+    const MARK: &str = "\n[truncated at 64 KiB]";
+    if text.len() > LIMIT {
+        text.truncate(text.floor_char_boundary(LIMIT - MARK.len()));
+        text.push_str(MARK);
+    }
+    text
+}
+
+impl Session {
+    /// CLI arguments retain shell quoting. A batch argument is one complete request.
+    pub fn execute(&mut self, words: &[&str], persistent: bool) -> Result<Output> {
+        match words {
+            ["batch", entries @ ..] => self.batch(entries),
+            ["bind", rest @ ..] => self.bind(rest, persistent),
+            _ => {
+                let plan = self.request(words, persistent)?;
+                run(self.root(), plan)
+            }
+        }
+    }
+
+    fn bind(&mut self, words: &[&str], persistent: bool) -> Result<Output> {
+        let (scope, words) = match words {
+            [s @ ("session" | "global" | "project"), rest @ ..] => (*s, rest),
+            _ => ("session", words),
+        };
+        if scope == "session" && !persistent {
+            return Err("CLI: bind project|global NAME VERB ... [-- ARGS]".into());
+        }
+        let [name, rest @ ..] = words else {
+            return Err("bind [SCOPE] NAME VERB ... [-- ARGS]".into());
+        };
+        self.enabled("aliases")?;
+        let split = rest.iter().position(|v| *v == "--").unwrap_or(rest.len());
+        let prefix = &rest[..split];
+        let value = prefix.join(" ");
+        Vocabulary::default().add("aliases", name, &value)?;
+        if crate::GROUPS
+            .iter()
+            .any(|g| self.vocab.group(g).is_some_and(|m| m.contains_key(*name)))
+        {
+            return Err(format!("word {name} already exists"));
+        }
+        // Resolve exactly as a future alias would. Only the suffix is call-specific.
+        let mut call: Vec<_> = value.split_whitespace().collect();
+        if split < rest.len() {
+            call.extend_from_slice(&rest[split + 1..]);
+        }
+        let out = run(self.root(), self.resolve(&call)?)?;
+        if out.code == 0 {
+            self.define(scope, "aliases", name, &value)?;
+        }
+        Ok(out)
+    }
+
+    fn batch(&mut self, entries: &[&str]) -> Result<Output> {
+        if !(1..=MAX_BATCH).contains(&entries.len()) {
+            return Err(format!("batch expects 1..={MAX_BATCH} requests"));
+        }
+        // Validate the entire read-only batch before launching any child.
+        let mut plans = Vec::new();
+        for (i, entry) in entries.iter().enumerate() {
+            let item: Vec<_> = entry.split_whitespace().collect();
+            let Some(&verb) = item.first() else {
+                return Err("empty batch item".into());
+            };
+            if matches!(
+                verb,
+                "project"
+                    | "global"
+                    | "session"
+                    | "bind"
+                    | "batch"
+                    | "use"
+                    | "leave"
+                    | "capture"
+                    | "write"
+                    | "mcp"
+            ) {
+                return Err(format!("batch item {}: read-only requests only", i + 1));
+            }
+            let plan = self
+                .request(&item, false)
+                .map_err(|e| format!("batch item {}: {e}", i + 1))?;
+            plans.push((verb, plan));
+        }
+
+        let mut stdout = String::new();
+        let mut code = 0;
+        let mut previous = Vec::new();
+        for (i, (verb, plan)) in plans.into_iter().enumerate() {
+            if stdout.len() >= LIMIT {
+                return Err("batch too large, split into smaller requests".into());
+            }
+            let (body, status) = match run(self.root(), plan) {
+                Ok(out) => (out.stdout + &out.stderr, out.code),
+                Err(message) => (message, 2),
+            };
+            write!(stdout, "[{} {verb}", i + 1).unwrap();
+            if status != 0 {
+                code = status;
+                write!(stdout, " exit {status}").unwrap();
+            }
+            stdout.push(']');
+            if body.is_empty() {
+                stdout.push_str(" (empty)\n");
+            } else if let Some((n, _)) = previous.iter().find(|(_, text)| text == &body) {
+                writeln!(stdout, " = [{n}]").unwrap();
+            } else {
+                stdout.push('\n');
+                stdout.push_str(&body);
+                if !body.ends_with('\n') {
+                    stdout.push('\n');
+                }
+                previous.push((i + 1, body));
+            }
+            if stdout.len() > LIMIT {
+                return Err("batch too large, split into smaller requests".into());
+            }
+        }
+        Ok(Output {
+            stdout,
+            stderr: String::new(),
+            code,
+        })
+    }
+
+    /// One model-facing request. Only explicit batch mode interprets newlines as boundaries.
+    pub fn line(&mut self, line: &str) -> Result<String> {
+        if line.len() > 8192 || line.contains('\0') {
+            return Err("expected up to 8192 bytes without NUL".into());
+        }
+        self.refresh()?;
+        let line = line.trim_start_matches([' ', '\t']);
+        let mut args: Vec<_> = line.split_whitespace().collect();
+        let mut capture = None;
+        match args.as_slice() {
+            ["batch", ..] if line.contains('\n') => {
+                let (header, rest) = line.split_once('\n').unwrap();
+                if header.trim() != "batch" {
+                    return Err("put batch alone on the first line".into());
+                }
+                args = std::iter::once("batch").chain(rest.lines()).collect();
+            }
+            ["expand", ..] => {
+                let body = line
+                    .strip_prefix("expand")
+                    .and_then(|s| s.strip_prefix(char::is_whitespace))
+                    .unwrap_or_default();
+                args = vec!["expand", body];
+            }
+            ["session" | "global" | "project", _, _, _, ..] => {
+                let mut value = line;
+                for word in &args[..3] {
+                    value = &value.trim_start()[word.len()..];
+                }
+                args.truncate(3);
+                args.push(value.strip_prefix(char::is_whitespace).unwrap_or_default());
+            }
+            _ if line.contains(['\r', '\n']) => {
+                return Err("use batch for multiple requests".into());
+            }
+            ["capture", name, ..] => capture = Some(*name),
+            _ => {}
+        }
+        let out = if let Some(name) = capture {
+            let out = run(self.root(), self.resolve(&args[2..])?)?;
+            if out.code == 0 {
+                if out.stdout.len() > LIMIT || !out.stderr.is_empty() {
+                    return Err("capture requires at most 64 KiB of stdout and no stderr".into());
+                }
+                self.define("session", "text", name, &out.stdout)?;
+                return Ok(format!("saved text {name} in session"));
+            }
+            out
+        } else {
+            self.execute(&args, true)?
+        };
+        let text = out.stdout + &out.stderr;
+        if out.code != 0 {
+            Err(bounded(format!("exit {}\n{text}", out.code)))
+        } else if text.is_empty() {
+            Ok("(empty)".into())
+        } else {
+            Ok(bounded(text))
+        }
+    }
+}

@@ -204,6 +204,37 @@ hello = "Hello {{name}}"
 }
 
 #[test]
+fn bind_then_batch_cli() {
+    let root = fixture();
+    let dir = root.path();
+    let dict = dir.join("user.toml");
+    let run = |args: &[&str]| cli_with_dictionary(dir, args, &dict);
+    fs::write(dir.join("Player.cs"), "one\ntwo\n").unwrap();
+    assert_eq!(
+        ok(run(&[
+            "bind", "global", "lines", "read", "player", "--", "2", "1"
+        ])),
+        "two\n"
+    );
+    assert_eq!(
+        ok(run(&["batch", "lines 1 1", "lines 2 1"])),
+        "[1 lines]\none\n[2 lines]\ntwo\n"
+    );
+    assert!(!run(&["bind", "bad", "read", "player"]).status.success());
+    assert!(
+        !run(&["bind", "project", "bad", "read", "missing.txt"])
+            .status
+            .success()
+    );
+    assert!(!run(&["preview", "bad"]).status.success());
+    assert!(!run(&["batch", "global text bad hi"]).status.success());
+    assert!(!run(&["batch", "write out.cs record Item"]).status.success());
+    assert!(!dir.join("out.cs").exists());
+    fs::write(dir.join("Player.cs"), "💡".repeat(17000)).unwrap();
+    assert!(!run(&["batch", "lines 1 1"]).status.success());
+}
+
+#[test]
 fn scoped_cli_definitions_persist_without_overwriting() {
     let repo = fixture();
     let other = tempdir().unwrap();
