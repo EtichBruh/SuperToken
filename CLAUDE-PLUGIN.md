@@ -44,6 +44,12 @@ A whole line `@st TEMPLATE NAME` in Write `content` or Edit `new_string` expands
 
 Unattended `claude -p` runs can't answer a prompt, so requests that ask are denied there.
 
+**In auto mode, send `@st` calls on their own.** The hook changes the command after auto mode has reviewed it, so another call in the same response that needs review can be refused with "another call in this response was changed". Repeat the refused call by itself. Use `@st batch` to combine reads.
+
+## What it saves
+
+Templates save the most. In the [typed ID example](examples/typed-ids/), four marker lines (91 characters) become a 2,511-character Rust file. Short commands save little: `@st changed main` is 16 characters against 32 for `git diff --name-only main...HEAD`, and `@st raw FILE` is longer than `cat FILE`. Command output costs the same either way, and the plugin adds a short intro and skill listing to each session.
+
 ## Differences from the Codex plugin
 
 | | Codex | Claude Code |
