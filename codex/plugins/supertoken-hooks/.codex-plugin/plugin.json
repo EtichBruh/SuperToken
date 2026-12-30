@@ -1,7 +1,7 @@
 {
   "name": "supertoken-hooks",
-  "version": "0.1.1",
-  "description": "Expand local SuperToken reads and patch snippets in Codex for Windows.",
+  "version": "0.2.1",
+  "description": "Local @st commands, session clipboard and patch expansion for Codex on Windows. No MCP required.",
   "skills": "./skills/",
   "hooks": "./hooks/hooks.json",
   "interface": {

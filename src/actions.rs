@@ -246,6 +246,59 @@ pub struct Output {
     pub code: i32,
 }
 
+// Avoid a nested PowerShell process for ordinary source files. Keep the original
+// cmdlets for directory collation, non-UTF-8 encodings and large inputs.
+fn native_lines(path: &Path, script: &str, data: &str, count: u32) -> Option<Output> {
+    if script == FILES || path.metadata().ok()?.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    let input = std::fs::read_to_string(path).ok()?;
+    let input = input.strip_prefix('\u{feff}').unwrap_or(&input);
+    if input.contains('\0')
+        || input
+            .as_bytes()
+            .windows(2)
+            .any(|s| s[0] == b'\r' && s[1] != b'\n')
+        || input.ends_with('\r')
+    {
+        return None;
+    }
+    let mut stdout = String::new();
+    let mut append = |line: &str| {
+        stdout.push_str(line);
+        stdout.push_str(if cfg!(windows) { "\r\n" } else { "\n" });
+    };
+    let count = count as usize;
+    match script {
+        READ => input
+            .lines()
+            .skip(data.parse::<usize>().ok()?.checked_sub(1)?)
+            .take(count)
+            .for_each(append),
+        TAIL => input
+            .lines()
+            .skip(input.lines().count().saturating_sub(count))
+            .for_each(append),
+        MATCH if data.is_ascii() && input.is_ascii() => {
+            let needle = data.to_ascii_lowercase();
+            for (i, line) in input
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| line.to_ascii_lowercase().contains(&needle))
+                .take(count)
+            {
+                append(&format!("{}: {line}", i + 1));
+            }
+        }
+        _ => return None,
+    }
+    Some(Output {
+        stdout,
+        stderr: String::new(),
+        code: 0,
+    })
+}
+
 pub fn run(root: &Path, plan: Plan) -> Result<Output> {
     let mut child = match plan {
         Raw(path) => {
@@ -316,6 +369,9 @@ pub fn run(root: &Path, plan: Plan) -> Result<Output> {
             let full = checked_file(root, &path)?;
             if script != FILES && !full.is_file() {
                 return Err("expected a regular file".into());
+            }
+            if let Some(output) = native_lines(&full, script, &data, count) {
+                return Ok(output);
             }
             let mut cmd = Command::new("pwsh");
             cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])

@@ -1,5 +1,7 @@
 # Using SuperToken in this workspace
 
+With trusted Codex hooks use `@st batch srcdiff testdiff vocabdiff` in the shell. Bare `st` is never intercepted. Use `@@st` to quote a literal patch marker.
+
 Use SuperToken during development. Try `corefn resolve`, `serverfn st`, `cases`, `srcdiff`, `testdiff` and `vocabdiff`. Add reusable, project-specific shortcuts with `project` as patterns recur. Keep one-offs in `session` and private data out of Git.
 
 When testing SuperToken, use the local Rust CLI from PowerShell. Start with `.\st list` or `.\st find WORD`. Use `.\st raw engine` for whole UTF-8 files, `.\st read engine 1 10` for ranges and `.\st batch srcdiff testdiff vocabdiff` for review. Use the usual shell tools for operations outside its vocabulary.

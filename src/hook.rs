@@ -4,7 +4,7 @@ use std::io::{Read, Seek, Write};
 use std::path::Path;
 use supertoken::{Plan, Result, Session};
 
-const INTRO: &str = "SuperToken: shell st WORD ARGS or st batch WORD WORD. Patch addition +@st TEMPLATE NAME expands inline.";
+const INTRO: &str = "SuperToken: shell @st WORD ARGS or @st batch WORD WORD. Patch addition +@st TEMPLATE NAME. Escape @@st.";
 const MAX_PATCH: usize = 1024 * 1024;
 
 pub fn stdio() -> Result<i32> {
@@ -32,36 +32,42 @@ fn handle(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
     let event = input["hook_event_name"].as_str().unwrap_or("");
     let tool = input["tool_name"].as_str().unwrap_or("");
     let cmd = input["tool_input"]["command"].as_str().unwrap_or("");
-    match event {
-        "SessionStart" => return context(event, INTRO),
-        "PostToolUse" if tool == "Bash" => {
-            if let Some(dir) = data
-                && let Some(sid) = input["session_id"].as_str()
-                && let Some(suggestion) = observe(cmd, dir, sid)
+    if event == "SessionStart" {
+        return context(event, INTRO);
+    }
+    if event != "PreToolUse" {
+        return json!({});
+    }
+    let sid = input["session_id"].as_str();
+    let line = cmd.trim_start_matches([' ', '\t']);
+    let request = line.strip_prefix("@st ");
+    let escaped = line.starts_with("@@st ");
+    match tool {
+        "Bash" if request.is_none() && !escaped => {
+            if let (Some(dir), Some(id)) = (data, sid)
+                && let Some(suggestion) = observe(cmd, dir, id)
             {
                 return context(event, &suggestion);
             }
             return json!({});
         }
-        "PreToolUse" => (),
+        "Bash" => (),
+        "apply_patch" if cmd.lines().any(|line| marker(line).is_some()) => (),
         _ => return json!({}),
     }
-    let is_patch = match tool {
-        "Bash" if cmd.trim_start().starts_with("st ") => false,
-        "apply_patch" if cmd.lines().any(|line| marker(line).is_some()) => true,
-        _ => return json!({}),
-    };
     let rewrite = || -> Result<String> {
+        if tool == "Bash" {
+            if escaped {
+                // A quoted PowerShell expression prints a literal, never a command.
+                return quote(&line[1..]);
+            }
+            return shell(request.unwrap(), sid.ok_or("missing session id")?, exe);
+        }
         let cwd = Path::new(input["cwd"].as_str().ok_or("missing workspace")?);
         if !cwd.is_absolute() {
             return Err("expected an absolute workspace".into());
         }
-        let mut session = Session::open(cwd)?;
-        if is_patch {
-            patch(&session, cmd)
-        } else {
-            shell(&mut session, cmd, exe)
-        }
+        patch(&Session::patch_session(cwd, sid)?, cmd)
     };
     match rewrite() {
         Ok(command) => json!({"hookSpecificOutput":{"hookEventName":event,
@@ -71,59 +77,48 @@ fn handle(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
     }
 }
 
-// Use only the bundled executable. No dictionary text becomes shell source.
-fn shell(session: &mut Session, input: &str, exe: &Path) -> Result<String> {
-    if input.len() > 8192 || input.contains(['\n', '\r']) {
-        return Err("one st request per command".into());
+// PowerShell single-quoted arguments are literal. Smart apostrophes also act as
+// delimiters in PowerShell, so fail closed rather than changing the supplied text.
+fn quote(value: &str) -> Result<String> {
+    if value.contains(['\0', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}']) {
+        return Err("unsupported PowerShell quote or NUL".into());
     }
-    let words: Vec<_> = input.split_whitespace().skip(1).collect();
-    if words.is_empty()
-        || words.iter().any(|s| {
-            !s.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_./,:@=-".contains(&c))
-        })
+    Ok(format!("'{}'", value.replace('\'', "''")))
+}
+
+// Only dispatch typed requests. The hook never runs an action or mutates a dictionary.
+// The sandboxed CLI checks the vocabulary and arguments once at execution time.
+fn shell(request: &str, sid: &str, exe: &Path) -> Result<String> {
+    if !Session::valid_session(sid) || request.len() > 8192 {
+        return Err("invalid session or request exceeds 8192 bytes".into());
+    }
+    let request = request.trim_start_matches([' ', '\t']);
+    let head = request.split_whitespace().next().ok_or("missing request")?;
+    if !head.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        || matches!(head, "hook" | "plugin" | "write" | "mcp")
+        || (request.contains(['\r', '\n'])
+            && !matches!(
+                head,
+                "batch" | "session" | "project" | "global" | "expand" | "display"
+            ))
     {
-        return Err("use simple words or path bindings without shell syntax".into());
-    }
-    // Only read-only verbs can cross this boundary. In particular, never
-    // forward --root, write, hook, mcp, bind, project or global.
-    match words.as_slice() {
-        ["batch", entries @ ..] if (1..=16).contains(&entries.len()) => {
-            for word in entries {
-                session.resolve(&[word])?;
-            }
-        }
-        [
-            "find" | "list" | "groups" | "workspace" | "preview" | "help",
-            ..,
-        ] => {
-            session.request(&words, false)?;
-        }
-        ["stats", rest @ ..] if !rest.is_empty() => {
-            session.resolve(rest)?;
-        }
-        _ => {
-            session.resolve(&words)?;
-        }
+        return Err("expected a SuperToken request, not shell syntax".into());
     }
     let path = exe.to_str().ok_or("invalid executable path")?;
-    if path.contains(['\n', '\r', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}']) {
-        return Err("unsupported executable path".into());
-    }
     Ok(format!(
-        "& '{}' '{}'",
-        path.replace('\'', "''"),
-        words.join("' '")
+        "& {} 'plugin' '{}' {}",
+        quote(path)?,
+        sid,
+        quote(request)?
     ))
 }
 
-fn marker(line: &str) -> Option<(&str, &str)> {
+fn marker(line: &str) -> Option<(&str, &str, bool)> {
     let addition = line.strip_prefix('+')?;
     let text = addition.trim_start_matches([' ', '\t']);
-    Some((
-        &addition[..addition.len() - text.len()],
-        text.strip_prefix("@st ")?,
-    ))
+    let escaped = text.starts_with("@@st ");
+    let request = text.strip_prefix(if escaped { "@@st " } else { "@st " })?;
+    Some((&addition[..addition.len() - text.len()], request, escaped))
 }
 
 fn patch(session: &Session, input: &str) -> Result<String> {
@@ -132,7 +127,11 @@ fn patch(session: &Session, input: &str) -> Result<String> {
     }
     let mut out = String::new();
     for line in input.split_inclusive('\n') {
-        if let Some((indent, request)) = marker(line) {
+        if let Some((indent, request, escaped)) = marker(line) {
+            if escaped {
+                out.push_str(&line.replacen("@@st ", "@st ", 1));
+                continue;
+            }
             let words: Vec<_> = request.split_whitespace().collect();
             let Plan::Snippet(value) = session.resolve(&words)? else {
                 return Err("patch markers require a snippet".into());
@@ -207,5 +206,5 @@ fn observe(cmd: &str, dir: &Path, session: &str) -> Option<String> {
     n[0] += 1;
     file.rewind().ok()?;
     file.write_all(&n).ok()?;
-    (n[0] == 3).then(|| format!("Repeated Git query. Use st {short} next time."))
+    (n[0] == 3).then(|| format!("Repeated Git query. Use @st {short} next time."))
 }

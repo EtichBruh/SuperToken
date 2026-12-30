@@ -18,7 +18,7 @@ def pack(value):
 
 def costs(enc, line):
     count = lambda x: len(enc.encode_ordinary(x))
-    shell = "st " + line
+    shell = "@st " + line
     return [
         count(pack({"line": line})),
         count(pack({"cmd": shell})),
@@ -27,9 +27,10 @@ def costs(enc, line):
     ]
 
 def main(root, plugin):
-    exe = plugin / "bin/st.exe"
+    exe = Path("st.exe").resolve()  # Standard CLI with optional MCP enabled
+    native = plugin / "bin/st.exe"  # Built --no-default-features
     hooks = json.loads((plugin / "hooks/hooks.json").read_text())["hooks"]
-    env = dict(os.environ, PLUGIN_ROOT=str(plugin), PLUGIN_DATA=str(root / "state"),
+    env = dict(os.environ, SUPERTOKEN_SESSION_DIR=str(root / ".git"), PLUGIN_ROOT=str(plugin), PLUGIN_DATA=str(root / "state"),
                SUPERTOKEN_DICTIONARY=str(root / "no_global.toml"))
     cfg = root / ".supertoken.toml"
     cfg.write_text('[paths]\nengine="src/sample.rs"\n[aliases]\nsrcdiff="work ./src"\n'
@@ -66,13 +67,16 @@ def main(root, plugin):
                                cwd=root,env=env).decode()
 
     hint = hook("SessionStart")["additionalContext"]
-    assert "st WORD" in hint, hint
+    assert "@st WORD" in hint, hint
     assert not hook("PreToolUse", "Bash", "git status")
     assert not hook("PreToolUse","apply_patch","*** Begin Patch\n*** Add File: a\n+@decorator\n*** End Patch")
-    assert hook("PreToolUse", "Bash", "st status; echo invalid")["permissionDecision"]=="deny"
-    assert hook("PreToolUse","Bash","st raw ../file")["permissionDecision"]=="deny"
+    assert not hook("PreToolUse", "Bash", "st --version")
+    assert hook("PreToolUse", "Bash", "@st status; echo invalid")["permissionDecision"]=="deny"
+    invalid = rewrite("Bash","@st raw ../file")
+    assert sp.run(["pwsh","-NoProfile","-NonInteractive","-Command",invalid],
+                  cwd=root,env=env,capture_output=True).returncode != 0
     assert hook("PreToolUse","apply_patch","*** Begin Patch\n*** Add File: a\n+@st missing\n*** End Patch")["permissionDecision"]=="deny"
-    replies=[hook("PostToolUse","Bash","git diff --cached --stat") for _ in range(4)]
+    replies=[hook("PreToolUse","Bash","git diff --cached --stat") for _ in range(4)]
     assert [bool(x) for x in replies]==[False,False,True,False]
     print("Git hint:",replies[2]["additionalContext"])
     queries=["status","raw engine","read engine 1 4","batch srcdiff testdiff vocabdiff"]
@@ -99,8 +103,9 @@ def main(root, plugin):
         send("initialize",dict(protocolVersion="2025-11-25",capabilities={},clientInfo=dict(name="bench",version="1")))
         send("notifications/initialized",{},True)
         for q in queries:
-            expanded=rewrite("Bash","st "+q)
-            assert pwsh(expanded)==mcp(q),q
+            expanded=rewrite("Bash","@st "+q)
+            result, expected = pwsh(expanded), mcp(q)
+            assert result == expected, (q, result[:250], expected[:250])
             print("same result:",q)
         for q in templates:
             head="*** Begin Patch\n*** Add File: Example.txt\n"
@@ -118,9 +123,13 @@ def main(root, plugin):
                 samples.append((time.perf_counter_ns()-start)/1e6)
             return round(statistics.median(samples),2)
         print("local ms (median):",dict(mcp_raw=median(lambda:mcp("raw engine"),20),
-            pre=median(lambda:rewrite("Bash","st raw engine"),20),
-            post=median(lambda:hook("PostToolUse","Bash","git status"),20),
-            shell_with_hooks=median(lambda: (pwsh(rewrite("Bash","st raw engine")),hook("PostToolUse","Bash","raw")),5)))
+            pre=median(lambda:rewrite("Bash","@st raw engine"),15),
+            passthrough=median(lambda:hook("PreToolUse","Bash","git status"),10),
+            direct_hook=median(lambda:sp.check_output([native,"hook"],cwd=root,env=env,
+                input=pack(dict(hook_event_name="PreToolUse",cwd=str(root),session_id="bench",
+                    tool_name="Bash",tool_input={"command":"@st raw engine"})).encode()),15),
+            direct_read=median(lambda:sp.check_output([native,"plugin","bench","read engine 1 4"],cwd=root,env=env),15),
+            shell_with_hook=median(lambda:pwsh(rewrite("Bash","@st raw engine")),7)))
         server.stdin.close()
 
     for name in ["o200k_base","cl100k_base"]:

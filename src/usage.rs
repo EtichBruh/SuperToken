@@ -1,10 +1,11 @@
-//! Session-local estimates. No shell history, telemetry or persisted counters.
+//! Session-local estimates. The plugin persists bounded state between calls.
 use crate::{Plan, Result, Session};
 use std::collections::VecDeque;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Candidate {
     id: u64,
-    group: &'static str,
+    group: String,
     value: String,
     hits: u64,
     announced: bool,
@@ -25,6 +26,7 @@ impl Candidate {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Usage {
     calls: u64,
     typed: u64,
@@ -72,17 +74,17 @@ impl Usage {
             self.recent.remove(i).unwrap()
         } else {
             let id = self.next;
-            self.next += 1;
+            self.next = self.next.saturating_add(1);
             Candidate {
                 id,
-                group,
+                group: group.into(),
                 value: value.into(),
                 hits: 0,
                 announced: false,
             }
         };
-        item.hits += 1;
-        if self.recent.len() == 64 {
+        item.hits = item.hits.saturating_add(1);
+        while self.recent.len() >= 64 {
             self.recent.pop_front();
         }
         self.recent.push_back(item);
@@ -98,9 +100,9 @@ impl Usage {
     }
 
     fn tally(&mut self, input: usize, expanded: usize) {
-        self.calls += 1;
-        self.typed += tokens(input);
-        self.expanded += tokens(expanded);
+        self.calls = self.calls.saturating_add(1);
+        self.typed = self.typed.saturating_add(tokens(input));
+        self.expanded = self.expanded.saturating_add(tokens(expanded));
     }
 }
 
@@ -201,8 +203,8 @@ impl Session {
                     .iter()
                     .find(|v| v.id == id && v.hits >= self.usage.threshold)
                     .ok_or("unknown suggestion")?;
-                let (group, value) = (item.group, item.value.clone());
-                self.define("session", group, name, &value)?;
+                let (group, value) = (item.group.clone(), item.value.clone());
+                self.define("session", &group, name, &value)?;
                 self.usage.recent.retain(|v| v.id != id);
                 format!("saved {name} in session")
             }

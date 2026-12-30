@@ -370,6 +370,34 @@ fn rejects_broken_manifests() {
 }
 
 #[test]
+fn common_file_queries_work_without_powershell() {
+    let root = fixture();
+    let dir = root.path();
+    let query = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_st"))
+            .current_dir(dir)
+            .env("SUPERTOKEN_DICTIONARY", "")
+            .env("PATH", "")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
+    };
+    fs::write(dir.join("World Map.cs"), "\u{feff}FIRST\r\n\r\nlast").unwrap();
+    assert_eq!(query(&["read", "world", "1", "2"]), "FIRST\n\n");
+    assert_eq!(query(&["read", "world", "4", "1"]), "");
+    assert_eq!(query(&["tail", "world", "2"]), "\nlast\n");
+    assert_eq!(query(&["match", "world", "first"]), "1: FIRST\n");
+    fs::write(dir.join("World Map.cs"), "Δ\n世界\n").unwrap();
+    assert_eq!(query(&["tail", "world", "1"]), "世界\n");
+}
+
+#[test]
 fn pwsh_ranges_and_literal_data() {
     let root = fixture();
     let dir = root.path();

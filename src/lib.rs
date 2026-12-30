@@ -1,6 +1,7 @@
 //! Shared, user and project vocabulary with optional session-local additions.
 mod actions;
 mod dispatch;
+mod storage;
 mod usage;
 pub use actions::{Output, Plan, run, write_new};
 
@@ -96,6 +97,8 @@ const CONTROLS: &[&str] = &[
     "write",
     "mcp",
     "hook",
+    "display",
+    "plugin",
     "workspace",
     "fill",
 ];
@@ -104,17 +107,17 @@ workspace | groups | list [group] | find QUERY | preview REQUEST
 Dictionary: ~/.supertoken/dictionary.toml, then .supertoken.toml in the root
 stats REQUEST estimates a call. Session: stats [reset] | suggest [N|off] | accept ID NAME
 Optional group prefix, e.g. git changed main or pwsh read ./file 1 5.
-CLI only: write FILE TEMPLATE [NAME] (create new) | mcp (stdio)
-Define: project|global|session GROUP WORD VALUE (session requires MCP)
+CLI only: write FILE TEMPLATE [NAME] (create new)
+Define: project|global|session GROUP WORD VALUE (session requires plugin or MCP)
 bind [SCOPE] NAME VERB ... [-- ARGS] (default session, CLI needs project or global)
-batch WORD WORD (CLI: quote each multiword request, MCP: batch then one per line)
-MCP session: use GROUP... | leave GROUP...
-MCP clipboard: capture WORD REQUEST (save exact output in the text group)
+batch WORD WORD (CLI: quote each multiword request, plugin/MCP: batch then one per line)
+Session: use GROUP... | leave GROUP... | capture WORD REQUEST
+Plugin: @st display WORD | @st session clear
 Inline text: expand TEXT with @word references and @@ for a literal at sign
 Arguments: fill VERB ARGS expands text inside slots, e.g. fill match engine @term
 Run list for all available requests. Use ./name for a literal path.";
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Vocabulary {
     paths: Words,
@@ -469,7 +472,8 @@ impl Session {
             ["preview", rest @ ..] => self.resolve(rest)?.preview(),
             ["use" | "leave" | "session" | "capture", ..] if !persistent => {
                 return Err(
-                    "session change requires MCP. Use project or global from the CLI".into(),
+                    "session change requires plugin or MCP. Use project or global from the CLI"
+                        .into(),
                 );
             }
             [verb @ ("use" | "leave"), groups @ ..] if !groups.is_empty() => {
@@ -563,7 +567,14 @@ impl Session {
             "aliases" => {
                 let mut expanded: Vec<_> = self.vocab.aliases[word].split_whitespace().collect();
                 expanded.extend_from_slice(args);
-                self.resolve(&expanded)
+                // Aliases terminate at a built-in even if a future loader skips validation.
+                let (verb, rest) = expanded.split_first().ok_or("empty alias")?;
+                let (group, _, _) = OPERATIONS
+                    .iter()
+                    .find(|(_, op, _)| op == verb)
+                    .ok_or("alias requires a built-in verb")?;
+                self.enabled(group)?;
+                actions::operation(self, verb, rest)
             }
             _ => actions::operation(self, word, args),
         }

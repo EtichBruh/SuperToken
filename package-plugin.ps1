@@ -5,15 +5,17 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     & .\build.ps1 -Test -Offline:$Offline
     if ($LASTEXITCODE) {throw 'Build failed'}
+    & .\build.ps1 -Test -PluginOnly -Offline:$Offline
+    if ($LASTEXITCODE) {throw 'MCP-free build failed'}
     $bin = 'codex/plugins/supertoken-hooks/bin'
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
-    Copy-Item -LiteralPath .\st.exe -Destination $bin -Force
+    Copy-Item -LiteralPath target/release/st.exe -Destination $bin -Force
     # Check the shipped launcher under the same shell as Codex Desktop.
     $previousRoot = $env:PLUGIN_ROOT
     try {
         $env:PLUGIN_ROOT = (Resolve-Path 'codex/plugins/supertoken-hooks').Path
         $hooks = (Get-Content -Raw -LiteralPath "$env:PLUGIN_ROOT/hooks/hooks.json" | ConvertFrom-Json).hooks
-        foreach ($event in 'SessionStart','PreToolUse','PostToolUse') {
+        foreach ($event in 'SessionStart','PreToolUse') {
             if ($hooks.$event[0].hooks[0].commandWindows -cne '& "$env:PLUGIN_ROOT\bin\st.exe" hook') {
                 throw "Unexpected Windows launcher for $event"
             }

@@ -2,7 +2,7 @@
 
 Two integers can accidentally change places. Give customer, order, product and shipment IDs distinct Rust types so the compiler rejects `checkout(order, customer)`. Each type needs the same validation, parsing, formatting and comparison rules.
 
-The project already defines those rules once in [`typedid`](.supertoken.toml). The agent reads the required type names with `st batch idtypes checkout` and sends [one patch](ids.patch).
+The project already defines those rules once in [`typedid`](.supertoken.toml). The agent reads the required type names with `@st batch idtypes checkout` and sends [one patch](ids.patch).
 
 ```diff
 *** Begin Patch
@@ -36,7 +36,7 @@ Expect 107 generated lines and five passing [tests](contract.rs). A second compi
 1. [Install and review the plugin](../../CODEX-PLUGIN.md). Open **this directory** (`examples/typed-ids`) as the Codex workspace so its dictionary is active for both shell and patch calls. Start with no `ids.rs` here. Replaying the demo above keeps this path free.
 2. Send the following prompt.
 
-   > Run exactly `st batch idtypes checkout` in the shell. If it fails, stop. Create ids.rs with apply_patch using one `@st typedid NAME` addition per required type, separated by blank lines. Verify that the markers expanded and run `.\run.ps1 -Check`. Leave the contract and dictionary unchanged. Report the test result and what happens when the arguments are swapped.
+   > Run exactly `@st batch idtypes checkout` in the shell. If it fails, stop. Create ids.rs with apply_patch using one `@st typedid NAME` addition per required type, separated by blank lines. Verify that the markers expanded and run `.\run.ps1 -Check`. Leave the contract and dictionary unchanged. Report the test result and what happens when the arguments are swapped.
 
 3. Inspect `ids.rs` and the test output. If literal markers remain, check the plugin version and hook trust. The `-Check` mode compiles the file the agent actually wrote.
 

@@ -1,6 +1,6 @@
 ---
 name: supertoken-hooks
-description: Use trusted Windows SuperToken hooks for local reads and patch templates.
+description: Use @st in Codex PowerShell and patches for SuperToken reads, snippets and clipboard.
 ---
 
-After hook review, issue a single PowerShell command like `st raw engine` or `st batch srcdiff testdiff vocabdiff`. Use simple words and bindings. For apply_patch use a whole added line like `+@st record Player`. Check the result. If hooks are inactive, use the regular CLI or MCP and literal patches.
+With trusted hooks use shell `@st raw engine`, `@st batch WORD WORD` or `@st batch` then one request per line. `@st help` lists commands. `@st capture NAME REQUEST` saves text. In apply_patch add a whole line `+@st record Player`. Escape markers with `@@st`. Verify expansion. If inactive use the CLI and literal patches.

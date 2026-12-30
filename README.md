@@ -1,6 +1,6 @@
 # SuperToken
 
-This branch includes the [SuperToken Hooks experiment for Codex on Windows](CODEX-PLUGIN.md). Use that guide for the local marketplace, hook review, smoke tests and token measurements. The standard CLI and MCP setup below remains available separately.
+**[Install SuperToken Hooks for Codex on Windows](CODEX-PLUGIN.md)** to use `@st` in shell calls and patches. The plugin includes a session clipboard, suggestions and batches. It runs locally without an MCP server. The standard CLI and optional MCP setup below remain available separately.
 
 **[Try the checkout example](examples/typed-ids/)**. Four markers expand into 107 lines of Rust. Run `.\examples\typed-ids\run.ps1` to see the patch and verify that the compiler catches a swapped customer and order. The replay works without a Codex account.
 
@@ -68,7 +68,9 @@ The second command prints up to five commits and adds `history5` to `.supertoken
 
 **You can stop here for CLI use.** A coding agent with shell access can invoke the same executable directly.
 
-### 4. Optional — connect Codex or ChatGPT Desktop
+### 4. Optional MCP server for other clients or inline display
+
+For Codex on Windows, [use the plugin](CODEX-PLUGIN.md) and skip this section unless you need the MCP display widget.
 
 With the Codex CLI installed, run these commands from the same folder as `st.exe`. This first-time setup copies the executable to a stable location and [registers a local MCP server](https://developers.openai.com/codex/mcp/).
 
@@ -92,10 +94,10 @@ If the tools are missing, reopen the desktop app. The client starts the server. 
 
 1. **Look up the word.** Use `find change`, `list aliases` or `list paths` to discover what's available. Use `preview changes player` to see the resolved operation without running Git.
 2. **Resolve arguments.** An alias supplies a built-in verb and optional initial arguments. Remaining words supply paths, counts or search text. The resolver validates these values and checks enabled groups.
-3. **Run locally.** Git receives arguments directly. PowerShell receives values separately from fixed scripts. Snippets render as text. Arbitrary shell commands stored in the dictionary remain literal text.
-4. **Return the result.** A query reads current data each time. Use `capture` to save an exact snapshot in a running MCP session.
+3. **Run locally.** Git receives arguments directly. Rust handles common UTF-8 reads and ASCII searches. PowerShell receives values separately from fixed fallback scripts. Snippets render as text. Arbitrary shell commands stored in the dictionary remain literal text.
+4. **Return the result.** A query reads current data each time. Use `capture` to save a snapshot in a plugin or MCP session.
 
-SuperToken handles explicit requests only. It cannot intercept unrelated tool calls or rewrite an assistant's final message. MCP wraps each request in a single string field called `line`. The examples below show its value.
+SuperToken expands explicit requests once. In a Codex shell call, prefix the examples below with `@st `. In MCP, send the same request as the `line` field. Neither adapter rewrites the assistant's final message.
 
 ### Read a file for editing
 
@@ -166,7 +168,7 @@ Look for a hint like `2x aliases "read engine" → accept 1 NAME`. Use the numbe
 |---|---|---|
 | `project` | `.supertoken.toml` in the workspace root | `project paths player Game/Player.cs` |
 | `global` | `~/.supertoken/dictionary.toml` | `global aliases shortlog log 3` |
-| `session` | Memory of the current MCP server | `session text term Player` |
+| `session` | Plugin SQLite state by chat and workspace, or the running MCP server's memory | `session text term Player` |
 
 The four editable groups are `paths`, `aliases`, `text` and `boilerplate`. See the [project dictionary](.supertoken.toml) and [starter pack](packs/global.toml). To install the optional starter pack once, run this from the extracted ZIP or checkout. It refuses to overwrite your existing file.
 

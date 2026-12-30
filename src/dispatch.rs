@@ -14,6 +14,27 @@ fn bounded(mut text: String) -> String {
 }
 
 impl Session {
+    /// Only snippets are displayable. Their contents never become new requests.
+    pub fn display(&mut self, line: &str) -> Result<String> {
+        if line.len() > 8192 || line.contains('\0') {
+            return Err("invalid display request".into());
+        }
+        self.refresh()?;
+        let plan = if let Some(text) = line.strip_prefix("expand ") {
+            self.resolve(&["expand", text])?
+        } else {
+            self.resolve(&line.split_whitespace().collect::<Vec<_>>())?
+        };
+        match plan {
+            Plan::Snippet(value) if value.len() <= LIMIT => {
+                self.record_display(line, &value);
+                Ok(value)
+            }
+            Plan::Snippet(_) => Err("display exceeds 64 KiB".into()),
+            _ => Err("display only accepts text or snippets. Capture the result first".into()),
+        }
+    }
+
     /// CLI arguments retain shell quoting. A batch argument is one complete request.
     pub fn execute(&mut self, words: &[&str], persistent: bool) -> Result<Output> {
         match words {

@@ -1,4 +1,5 @@
 mod hook;
+#[cfg(feature = "mcp")]
 mod mcp;
 
 use std::{
@@ -13,6 +14,17 @@ fn cli() -> Result<i32> {
         return hook::stdio();
     }
     let words: Vec<_> = argv.iter().map(String::as_str).collect();
+    if let ["plugin", sid, line] = words.as_slice() {
+        let out = Session::plugin_line(
+            &std::env::current_dir().map_err(|e| e.to_string())?,
+            sid,
+            line,
+        )?;
+        io::stdout()
+            .write_all(out.as_bytes())
+            .map_err(|e| e.to_string())?;
+        return Ok(0);
+    }
     let (root, request) = match words.as_slice() {
         ["--root", path, rest @ ..] => (PathBuf::from(path), rest),
         ["--root"] => return Err("--root requires a directory".into()),
@@ -20,6 +32,7 @@ fn cli() -> Result<i32> {
     };
     let mut session = Session::open(&root)?;
     match request {
+        #[cfg(feature = "mcp")]
         ["mcp"] => {
             mcp::serve(session)?;
             Ok(0)

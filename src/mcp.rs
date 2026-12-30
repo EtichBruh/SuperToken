@@ -75,24 +75,10 @@ impl ServerHandler for Server {
 impl Server {
     #[tool(description="Display a snippet, captured word or expand TEXT with @word.", meta=display_meta())]
     fn display(&self, Parameters(input): Parameters<Request>) -> Result<String, String> {
-        if input.line.len() > 8192 || input.line.contains('\0') {
-            return Err("invalid display request".into());
-        }
-        let mut session = self.0.lock().map_err(|_| "session unavailable")?;
-        session.refresh()?;
-        let plan = if let Some(text) = input.line.strip_prefix("expand ") {
-            session.resolve(&["expand", text])?
-        } else {
-            session.resolve(&input.line.split_whitespace().collect::<Vec<_>>())?
-        };
-        match plan {
-            supertoken::Plan::Snippet(value) if value.len() <= 65536 => {
-                session.record_display(&input.line, &value);
-                Ok(value)
-            }
-            supertoken::Plan::Snippet(_) => Err("display exceeds 64 KiB".into()),
-            _ => Err("display only accepts text or snippets. Capture the result first".into()),
-        }
+        self.0
+            .lock()
+            .map_err(|_| "session unavailable")?
+            .display(&input.line)
     }
 
     #[tool(

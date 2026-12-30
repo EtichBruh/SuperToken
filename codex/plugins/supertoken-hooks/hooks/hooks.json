@@ -24,19 +24,6 @@
           }
         ]
       }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "^Bash$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/bin/st.exe\" hook",
-            "commandWindows": "& \"$env:PLUGIN_ROOT\\bin\\st.exe\" hook",
-            "timeout": 5
-          }
-        ]
-      }
     ]
   }
 }

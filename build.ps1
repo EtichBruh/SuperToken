@@ -1,4 +1,4 @@
-param([switch]$Test, [switch]$Offline)
+param([switch]$Test, [switch]$Offline, [switch]$PluginOnly)
 $ErrorActionPreference = 'Stop'
 $previousHome = $env:CARGO_HOME
 $previousPath = $env:PATH
@@ -12,6 +12,7 @@ try {
         $env:CARGO_HOME = Join-Path $PSScriptRoot 'target/cargo-home'
     }
     $flags = @('--release','--locked')
+    if ($PluginOnly) { $flags += '--no-default-features' }
     if ($Offline) { $flags += '--offline' }
     New-Item -ItemType Directory -Force -Path target/logs | Out-Null
     $steps = @('build')
@@ -29,8 +30,10 @@ try {
             Select-String -LiteralPath $log -Pattern 'test result: ok\. [1-9]' | ForEach-Object Line
         }
     }
-    Copy-Item -LiteralPath target/release/st.exe -Destination ./st.exe -Force
-    Write-Output 'Ready: .\st list'
+    if (!$PluginOnly) {
+        Copy-Item -LiteralPath target/release/st.exe -Destination ./st.exe -Force
+        Write-Output 'Ready: .\st list'
+    }
 } finally {
     $env:PATH = $previousPath
     $env:CARGO_HOME = $previousHome

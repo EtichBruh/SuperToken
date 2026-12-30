@@ -1,3 +1,4 @@
+#![cfg(feature = "mcp")]
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};

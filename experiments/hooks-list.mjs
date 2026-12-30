@@ -16,7 +16,7 @@ try{
     if(msg.id===2){
       const hooks=msg.result.data.flatMap(x=>x.hooks).filter(h=>h.pluginId?.startsWith('supertoken-hooks@'));
       console.log(hooks.map(({eventName,trustStatus,enabled,command,sourcePath})=>({eventName,trustStatus,enabled,command,sourcePath})));
-      if(hooks.length!==3) {
+      if(hooks.length!==2 || !['preToolUse','sessionStart'].every(name=>hooks.some(h=>h.eventName===name))) {
         console.log(msg.result.data.flatMap(x=>x.errors??[]).filter(x=>x.path.includes("supertoken")));
         process.exitCode=1;
       }
