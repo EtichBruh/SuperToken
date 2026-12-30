@@ -41,7 +41,7 @@ try {
             cwd = $root
         } | ConvertTo-Json -Compress
         $result = $event | & $St hook
-        if ($LASTEXITCODE) { throw 'Use an st executable built from experiment/codex-plugin' }
+        if ($LASTEXITCODE) { throw 'Hook failed. Check that the st executable supports hooks.' }
         $hook = ($result | ConvertFrom-Json).hookSpecificOutput
         if ($hook.permissionDecision -ne 'allow') { throw "Expansion failed: $($hook.permissionDecisionReason)" }
         $expanded = $hook.updatedInput.command

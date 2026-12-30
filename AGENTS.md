@@ -1,6 +1,6 @@
 # Using SuperToken in this workspace
 
-With trusted Codex hooks use `@st batch srcdiff testdiff vocabdiff` in the shell. Bare `st` is never intercepted. Use `@@st` to quote a literal patch marker.
+With trusted Codex hooks batch independent reads to share PowerShell startup, e.g. `@st batch srcdiff testdiff vocabdiff`. For arguments, put `@st batch` alone on the first line and one request per line below. Bare `st` is never intercepted. Use `@@st` to quote a literal patch marker.
 
 Use SuperToken during development. Try `corefn resolve`, `serverfn st`, `cases`, `srcdiff`, `testdiff` and `vocabdiff`. Add reusable, project-specific shortcuts with `project` as patterns recur. Keep one-offs in `session` and private data out of Git.
 

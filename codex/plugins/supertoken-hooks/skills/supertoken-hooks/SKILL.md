@@ -3,4 +3,4 @@ name: supertoken-hooks
 description: Use @st in Codex PowerShell and patches for SuperToken reads, snippets and clipboard.
 ---
 
-With trusted hooks use shell `@st raw engine`, `@st batch WORD WORD` or `@st batch` then one request per line. `@st help` lists commands. `@st capture NAME REQUEST` saves text. In apply_patch add a whole line `+@st record Player`. Escape markers with `@@st`. Verify expansion. If inactive use the CLI and literal patches.
+Prefer `@st batch WORD WORD` for up to 16 independent reads per PowerShell launch. For arguments use `@st batch` then one request per line. Keep writes and dependent steps separate. Use `@st help` or `@st capture NAME REQUEST`. In apply_patch add a whole line `+@st record Player`. Escape with `@@st`. Verify expansion. If inactive use the CLI and literal patches.

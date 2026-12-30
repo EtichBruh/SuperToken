@@ -4,7 +4,7 @@ Use `@st` at the start of a Codex shell request or a patch addition. The plugin 
 
 ## Install or update
 
-1. Extract the **hooks** release ZIP into a stable directory. Alternatively, with Rust and PowerShell 7 at the root of `experiment/codex-plugin`, run `.\package-plugin.ps1`. The script tests the standard CLI and MCP-free plugin, checks the Windows launcher, and creates `target/SuperToken-hooks-windows-x64.zip`. Use `-Offline` with cached dependencies.
+1. Extract the **hooks** release ZIP into a stable directory. Alternatively, with Rust and PowerShell 7 at the repository root, run `.\package-plugin.ps1`. The script tests the standard CLI and MCP-free plugin, checks the Windows launcher, and creates `target/SuperToken-hooks-windows-x64.zip`. Use `-Offline` with cached dependencies.
 2. With the Codex CLI installed, register the folder containing `.agents` and `plugins`. Substitute the extracted directory for `$PWD/codex` if using the ZIP. On upgrade, refresh the files in the registered marketplace and rerun the second command.
 
    ```powershell
@@ -33,7 +33,18 @@ Use `@st` at the start of a Codex shell request or a patch addition. The plugin 
 | `@st stats`, `@st stats reset` | Estimate savings for recorded requests or reset the totals |
 | `@st session clear` | Forget the plugin session in this workspace |
 
-For a multiword batch send a single command with newlines, starting with `@st batch` on its own line. Follow it with up to 16 read-only requests, one per line without the marker. Example requests are `read engine 1 4` and `log 3`.
+### Share one PowerShell launch
+
+Batch up to 16 independent reads in one shell call. The hook runs once and SuperToken executes the requests in order. Use this form when items take arguments.
+
+```text
+@st batch
+read engine 1 4
+log 3
+preview raw engine
+```
+
+Keep writes, captures and dependent steps separate. Split batches that would exceed 64 KiB of output. Git and fallback cmdlets can still launch child processes.
 
 ### Literal commands and single-pass expansion
 

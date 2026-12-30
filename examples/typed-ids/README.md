@@ -21,7 +21,7 @@ The hook substitutes each name into the template before Codex applies the patch.
 
 ## Replay locally
 
-From the root of `experiment/codex-plugin` on Windows with PowerShell 7 and Rust installed, run
+From the repository root on Windows with PowerShell 7 and Rust installed, run
 
 ```powershell
 .\examples\typed-ids\run.ps1

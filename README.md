@@ -113,6 +113,8 @@ This runs `changed main player`. Only `changed main` is saved, so `delta world` 
 
 ### Batch independent reads
 
+In Codex, prefer `@st batch srcdiff testdiff vocabdiff` over three separate shell calls. One batch pays the PowerShell and hook startup cost once. Keep requests separate when the next step depends on the previous result.
+
 In this source checkout, ask for all three unstaged diffs with one tool call.
 
 ```text
