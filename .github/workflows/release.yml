@@ -19,7 +19,11 @@ jobs:
         run: |
           rustup default stable
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .\build.ps1 -Test
+          .\package-plugin.ps1
+
+      - name: Replay the typed ID example
+        shell: pwsh
+        run: .\examples\typed-ids\run.ps1
 
       - name: Package SuperToken
         shell: pwsh

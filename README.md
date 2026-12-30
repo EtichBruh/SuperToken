@@ -2,6 +2,8 @@
 
 This branch includes the [SuperToken Hooks experiment for Codex on Windows](CODEX-PLUGIN.md). Use that guide for the local marketplace, hook review, smoke tests and token measurements. The standard CLI and MCP setup below remains available separately.
 
+**[Try the checkout example](examples/typed-ids/)**. Four markers expand into 107 lines of Rust. Run `.\examples\typed-ids\run.ps1` to see the patch and verify that the compiler catches a swapped customer and order. The replay works without a Codex account.
+
 SuperToken is a local Rust tool that gives coding agents reusable words for Git queries, PowerShell reads and code snippets. Its goal is to spend fewer tokens repeating commands and fewer tool calls waiting for results.
 
 Suppose an agent keeps checking which player files changed since `main`. Give the path a name and bind the part of the command that stays the same.

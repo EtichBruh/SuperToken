@@ -1,0 +1,10 @@
+*** Begin Patch
+*** Add File: ids.rs
++@st typedid CustomerId
++
++@st typedid OrderId
++
++@st typedid ProductId
++
++@st typedid ShipmentId
+*** End Patch
