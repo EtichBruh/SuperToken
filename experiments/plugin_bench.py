@@ -49,8 +49,10 @@ def main(root, plugin):
         payload = dict(hook_event_name=event, cwd=str(root), session_id="bench",
                        tool_name=tool, tool_input={"command":command})
         cmd = hooks[event][0]["hooks"][0]["commandWindows"]
-        assert cmd == r'"%PLUGIN_ROOT%\bin\st.exe" hook'
-        output = sp.check_output('cmd.exe /d /s /c "'+cmd+'"', executable=os.environ["COMSPEC"],
+        # Match the PowerShell launcher used by Codex Desktop on Windows.
+        if cmd != r'& "$env:PLUGIN_ROOT\bin\st.exe" hook':
+            raise ValueError(f"Unexpected {event} launch command: {cmd!r}")
+        output = sp.check_output(["pwsh","-NoLogo","-NoProfile","-NonInteractive","-Command",cmd],
                                  cwd=root, env=env, input=pack(payload).encode())
         return json.loads(output).get("hookSpecificOutput",{})
 
@@ -64,6 +66,7 @@ def main(root, plugin):
                                cwd=root,env=env).decode()
 
     hint = hook("SessionStart")["additionalContext"]
+    assert "st WORD" in hint, hint
     assert not hook("PreToolUse", "Bash", "git status")
     assert not hook("PreToolUse","apply_patch","*** Begin Patch\n*** Add File: a\n+@decorator\n*** End Patch")
     assert hook("PreToolUse", "Bash", "st status; echo invalid")["permissionDecision"]=="deny"

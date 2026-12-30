@@ -1,6 +1,6 @@
 {
   "name": "supertoken-hooks",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Expand local SuperToken reads and patch snippets in Codex for Windows.",
   "skills": "./skills/",
   "hooks": "./hooks/hooks.json",

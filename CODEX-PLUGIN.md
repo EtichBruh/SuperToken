@@ -10,7 +10,7 @@ This experiment uses three [Codex lifecycle hooks](https://learn.chatgpt.com/doc
    .\package-plugin.ps1
    ```
 
-   The script runs the tests, puts `st.exe` under `codex/plugins/supertoken-hooks/bin` and creates `target/SuperToken-hooks-windows-x64.zip`. Use `-Offline` if Cargo has cached the dependencies.
+   The script runs the tests, puts `st.exe` under `codex/plugins/supertoken-hooks/bin`, checks that PowerShell can launch the hook and creates `target/SuperToken-hooks-windows-x64.zip`. Use `-Offline` if Cargo has cached the dependencies.
 
 2. Add the marketplace and install the plugin. Keep the marketplace folder available. To install from an archive, extract it into a stable directory and use that directory in place of `$PWD/codex`.
 
@@ -21,9 +21,19 @@ This experiment uses three [Codex lifecycle hooks](https://learn.chatgpt.com/doc
 
 3. Review the hook commands and [Rust handler](src/hook.rs). In ChatGPT Desktop open **Settings → Hooks** or **Review hooks**. In the interactive CLI use `/hooks`. Trust the three entries only after review. Installing a plugin doesn't automatically activate its hooks. Restart the client if the entries haven't appeared and start a fresh local Codex chat. With Node installed, run `node experiments/hooks-list.mjs` to check discovery and trust in a fresh CLI app server.
 
-4. In a trusted SuperToken checkout, ask the agent to execute exactly `st preview raw engine` using the shell. Expect `raw "src/lib.rs"`. If PowerShell says the command is missing, check hook trust, client reload and whether the active project contains the path binding. Do this before using markers in patches. An inactive hook leaves a patch marker as literal source code.
+4. In a trusted SuperToken checkout, ask the agent to execute exactly `st preview raw engine` using the shell. Expect `raw "src/lib.rs"`. This checks Codex dispatch only when `st` isn't already on PATH. Running `.\st preview raw engine` directly tests the binary alone. Check expansion before using markers in patches. An inactive hook leaves a patch marker as literal source code.
 
 5. To uninstall, run `codex plugin remove supertoken-hooks@supertoken-local`. The separate MCP installation and its dictionaries are independent.
+
+### Upgrading from 0.1.0
+
+The original Windows launcher used `cmd.exe` syntax. Codex Desktop running PowerShell rejected it before SuperToken could read the event, even when trusted. Rebuild and update the files in the registered marketplace, then rerun `codex plugin add supertoken-hooks@supertoken-local`. All three 0.1.1 entries should show this PowerShell command.
+
+```powershell
+& "$env:PLUGIN_ROOT\bin\st.exe" hook
+```
+
+If `node experiments/hooks-list.mjs` reports `modified`, review the updated commands in Settings → Hooks. If the desktop still shows the old version, restart it and open a fresh chat. Check that the project contains the `engine` path binding before running step 4.
 
 ## What changes during a call
 
@@ -80,6 +90,6 @@ For patches, the counts below include the complete add-file patch with identical
 | Rust test | 22 | 41 | 68 |
 | Tiny project class | 20 | 18 | 43 |
 
-The bigger templates benefit most. Local medians on the tiny file fixture were 0.31 ms for a warm MCP read, 16.11 ms for the pre-hook and 15.54 ms for a pass-through post-hook. A new PowerShell process plus both hooks took 217.54 ms. The benchmark excludes model time and desktop scheduling. Pre/post handlers also run for ordinary commands matching their tool type.
+The bigger templates benefit most. Local medians on the tiny file fixture with the 0.1.1 PowerShell launcher were 0.26 ms for a warm MCP read, 172.31 ms for the pre-hook and 173.03 ms for a pass-through post-hook. A new PowerShell process plus both hooks took 518.09 ms. The benchmark excludes model time and desktop scheduling. Pre/post handlers also run for ordinary commands matching their tool type.
 
 The installation check uses `hooks/list`. A response of `untrusted` means Codex discovered the handler but will skip it. The standalone benchmark is not proof of automatic rewriting in a particular desktop chat.
