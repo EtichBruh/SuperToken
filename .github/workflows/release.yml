@@ -30,8 +30,9 @@ jobs:
         run: |
           $zip = 'SuperToken-windows-x64.zip'
           Compress-Archive -LiteralPath st.exe, README.md, SHORTCUTS.md, packs, skills -DestinationPath $zip
-          Copy-Item -LiteralPath target/SuperToken-hooks-windows-x64.zip -Destination .
-          foreach ($file in $zip, 'SuperToken-hooks-windows-x64.zip') {
+          $plugins = 'SuperToken-hooks-windows-x64.zip', 'SuperToken-claude-hooks-windows-x64.zip'
+          foreach ($file in $plugins) { Copy-Item -LiteralPath "target/$file" -Destination . }
+          foreach ($file in @($zip) + $plugins) {
             $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
             "$hash  $file`n" | Set-Content -Encoding ascii -NoNewline "$file.sha256"
           }
@@ -44,6 +45,8 @@ jobs:
             SuperToken-windows-x64.zip.sha256
             SuperToken-hooks-windows-x64.zip
             SuperToken-hooks-windows-x64.zip.sha256
+            SuperToken-claude-hooks-windows-x64.zip
+            SuperToken-claude-hooks-windows-x64.zip.sha256
           if-no-files-found: error
           compression-level: 0
 
@@ -66,7 +69,8 @@ jobs:
           set -euo pipefail
           zip=SuperToken-windows-x64.zip
           plugin=SuperToken-hooks-windows-x64.zip
-          sha256sum --check "$zip.sha256" "$plugin.sha256"
+          claude=SuperToken-claude-hooks-windows-x64.zip
+          sha256sum --check "$zip.sha256" "$plugin.sha256" "$claude.sha256"
           tag="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           flags=(--prerelease --latest=false)
           if [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
@@ -76,8 +80,8 @@ jobs:
               flags=(--latest)
             fi
           fi
-          gh release create "$tag" "$zip" "$zip.sha256" "$plugin" "$plugin.sha256" \
+          gh release create "$tag" "$zip" "$zip.sha256" "$plugin" "$plugin.sha256" "$claude" "$claude.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "SuperToken $GITHUB_REF_NAME · ${GITHUB_SHA:0:8}" \
-            --notes "Windows x64 build of $GITHUB_SHA. Use the hooks ZIP for Codex without MCP, or the standard ZIP for standalone CLI and MCP." \
+            --notes "Windows x64 build of $GITHUB_SHA. Use the hooks ZIP for Codex or the claude-hooks ZIP for Claude Code without MCP, or the standard ZIP for standalone CLI and MCP." \
             "${flags[@]}"

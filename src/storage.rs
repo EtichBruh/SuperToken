@@ -71,7 +71,7 @@ impl Session {
         let mut session = Self::open(root)?;
         if let Some(id) = sid {
             if !Self::valid_session(id) {
-                return Err("invalid Codex session id".into());
+                return Err("invalid session id".into());
             }
             let path = database()?;
             if path.try_exists().map_err(|e| e.to_string())? {
