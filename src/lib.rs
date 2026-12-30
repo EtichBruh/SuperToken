@@ -1,6 +1,7 @@
 //! Shared, user and project vocabulary with optional session-local additions.
 mod actions;
 mod dispatch;
+mod usage;
 pub use actions::{Output, Plan, run, write_new};
 
 use serde::Deserialize;
@@ -71,6 +72,9 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
 const GROUPS: [&str; 6] = ["git", "pwsh", "paths", "aliases", "text", "boilerplate"];
 const CONTROLS: &[&str] = &[
     "batch",
+    "stats",
+    "suggest",
+    "accept",
     "bind",
     "groups",
     "list",
@@ -92,6 +96,7 @@ const CONTROLS: &[&str] = &[
 const HELP: &str = "st [--root DIR] [preview] WORD [ARGS...]
 workspace | groups | list [group] | find QUERY | preview REQUEST
 Dictionary: ~/.supertoken/dictionary.toml, then .supertoken.toml in the root
+stats REQUEST estimates a call. Session: stats [reset] | suggest [N|off] | accept ID NAME
 Optional group prefix, e.g. git changed main or pwsh read ./file 1 5.
 CLI only: write FILE TEMPLATE [NAME] (create new) | mcp (stdio)
 Define: project|global|session GROUP WORD VALUE (session requires MCP)
@@ -196,6 +201,7 @@ pub struct Session {
     dictionary: Option<PathBuf>,
     sources: [String; 2],
     memory: Vocabulary,
+    usage: usage::Usage,
     vocab: Vocabulary,
     active: BTreeSet<String>,
 }
@@ -220,6 +226,7 @@ impl Session {
             dictionary: dictionary.map(Path::to_owned),
             sources: Default::default(),
             memory: Vocabulary::default(),
+            usage: usage::Usage::default(),
             vocab: Vocabulary::default(),
             active: GROUPS.into_iter().map(String::from).collect(),
         };

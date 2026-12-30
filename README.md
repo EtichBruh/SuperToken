@@ -128,6 +128,30 @@ Send `capture header read README.md 1 4` to `st`. It returns a short confirmatio
 
 Use `@@` for a literal at sign. Expansion runs once. For typed arguments try `session text term Player` followed by `fill match README.md @term`. Snippet templates such as `record Player` work without a project file. The CLI can also create a new file with `.\st write Player.cs record Player` and refuses to overwrite an existing one.
 
+### Estimate saved tokens
+
+Use `stats` in a running session for totals or `stats reset` to start counting again. Use `.\st stats read engine 1 4` in this checkout to estimate a single request without executing it.
+
+The estimate compares the short request with a representative Git command, PowerShell command or expanded snippet. It rounds each side up at four UTF-8 bytes per token. This is a rough input estimate, especially for code and non-English text. Negative savings mean the shortcut was longer. Counts include successful operations, display results and individual batch items. Setup, binding, capture, tool descriptions, wrappers, hints and returned command output are excluded. A new process starts at zero. Use actual provider usage for cost accounting.
+
+### Learn from repetition
+
+SuperToken suggests an alias after three uses of a command prefix, even if the arguments vary. To try it faster, send these requests separately to `st` in this checkout.
+
+```text
+suggest 2
+read engine 1 5
+read engine 20 5
+suggest
+```
+
+Look for a hint like `2x aliases "read engine" → accept 1 NAME`. Use the number shown in your session, for example `accept 1 corelines`, then try `corelines 40 5`. Acceptance creates a session word only.
+
+- `suggest N` sets the threshold to an integer of at least two. `suggest` lists candidates. `suggest off` clears the history and stops tracking.
+- Prefixes include a verb and path or Git ref for reads, searches and comparisons. Other multiword built-ins are matched in full. Existing equivalent words are skipped.
+- Repeating the same literal `expand` body of at least 16 bytes without `@` can suggest a text word. Exact snippets stay unchanged. Hints appear on a subsequent Git or PowerShell result, a batch or explicit `suggest`.
+- Tracking holds up to 64 recent candidates of at most 1 KiB each in this process. It cannot observe ordinary chat messages, other tools or shell history. It never writes suggestions to a dictionary on disk.
+
 ## Global and project dictionaries
 
 | Scope | Storage | Example |

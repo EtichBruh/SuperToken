@@ -86,14 +86,17 @@ impl Server {
             session.resolve(&input.line.split_whitespace().collect::<Vec<_>>())?
         };
         match plan {
-            supertoken::Plan::Snippet(value) if value.len() <= 65536 => Ok(value),
+            supertoken::Plan::Snippet(value) if value.len() <= 65536 => {
+                session.record_display(&input.line, &value);
+                Ok(value)
+            }
             supertoken::Plan::Snippet(_) => Err("display exceeds 64 KiB".into()),
             _ => Err("display only accepts text or snippets. Capture the result first".into()),
         }
     }
 
     #[tool(
-        description = "Git, PowerShell, snippets. find WORD, batch WORD WORD or batch then one request per line. bind [SCOPE] NAME VERB ... [-- ARGS] saves after success. session|project|global GROUP WORD VALUE (last two write files). capture NAME REQUEST, expand @NAME."
+        description = "Git, PowerShell, snippets. find WORD, batch WORD WORD or batch then one request per line. bind [SCOPE] NAME VERB ... [-- ARGS] saves after success. session|project|global GROUP WORD VALUE (last two write files). capture NAME REQUEST, expand @NAME. stats, suggest [N|off], accept ID NAME."
     )]
     async fn st(&self, Parameters(input): Parameters<Request>) -> Result<String, String> {
         let session = self.0.clone();

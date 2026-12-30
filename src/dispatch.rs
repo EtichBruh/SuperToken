@@ -1,4 +1,4 @@
-use crate::{Output, Result, Session, Vocabulary, run};
+use crate::{Output, Plan, Result, Session, Vocabulary, run};
 use std::fmt::Write;
 
 const LIMIT: usize = 64 * 1024;
@@ -17,11 +17,15 @@ impl Session {
     /// CLI arguments retain shell quoting. A batch argument is one complete request.
     pub fn execute(&mut self, words: &[&str], persistent: bool) -> Result<Output> {
         match words {
-            ["batch", entries @ ..] => self.batch(entries),
+            ["stats" | "suggest" | "accept", ..] => {
+                let info = self.usage_command(words, persistent)?;
+                run(self.root(), info)
+            }
+            ["batch", entries @ ..] => self.batch(entries, persistent),
             ["bind", rest @ ..] => self.bind(rest, persistent),
             _ => {
                 let plan = self.request(words, persistent)?;
-                run(self.root(), plan)
+                self.run_item(words, plan, persistent, true)
             }
         }
     }
@@ -60,7 +64,28 @@ impl Session {
         Ok(out)
     }
 
-    fn batch(&mut self, entries: &[&str]) -> Result<Output> {
+    fn run_item(
+        &mut self,
+        words: &[&str],
+        plan: Plan,
+        persistent: bool,
+        hint: bool,
+    ) -> Result<Output> {
+        let show = hint && matches!(plan, Plan::Git(_) | Plan::Pwsh { .. });
+        let baseline = persistent.then(|| plan.baseline()).flatten();
+        let mut out = run(self.root(), plan)?;
+        if out.code == 0
+            && let Some(size) = baseline
+        {
+            self.record(words, size);
+            if show && let Some(tip) = self.usage.hint() {
+                out.stderr.push_str(&format!("\n[hint: {tip}]"));
+            }
+        }
+        Ok(out)
+    }
+
+    fn batch(&mut self, entries: &[&str], persistent: bool) -> Result<Output> {
         if !(1..=MAX_BATCH).contains(&entries.len()) {
             return Err(format!("batch expects 1..={MAX_BATCH} requests"));
         }
@@ -89,17 +114,18 @@ impl Session {
             let plan = self
                 .request(&item, false)
                 .map_err(|e| format!("batch item {}: {e}", i + 1))?;
-            plans.push((verb, plan));
+            plans.push((item, plan));
         }
 
         let mut stdout = String::new();
         let mut code = 0;
         let mut previous = Vec::new();
-        for (i, (verb, plan)) in plans.into_iter().enumerate() {
+        for (i, (item, plan)) in plans.into_iter().enumerate() {
+            let verb = item[0];
             if stdout.len() >= LIMIT {
                 return Err("batch too large, split into smaller requests".into());
             }
-            let (body, status) = match run(self.root(), plan) {
+            let (body, status) = match self.run_item(&item, plan, persistent, false) {
                 Ok(out) => (out.stdout + &out.stderr, out.code),
                 Err(message) => (message, 2),
             };
@@ -124,6 +150,12 @@ impl Session {
             if stdout.len() > LIMIT {
                 return Err("batch too large, split into smaller requests".into());
             }
+        }
+        if persistent
+            && stdout.len() + 512 < LIMIT
+            && let Some(tip) = self.usage.hint()
+        {
+            writeln!(stdout, "[hint: {tip}]").unwrap();
         }
         Ok(Output {
             stdout,

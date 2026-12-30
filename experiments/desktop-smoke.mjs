@@ -58,6 +58,16 @@ try {
         assert.equal(resolve(workspace.replace(/^\\\\\?\\/,'')).toLowerCase(),cwd.toLowerCase());
         if (!demo) {
             for (const tool of ['st','display']) await call('expand st_probe_7834',tool);
+            await call('stats reset');
+            await call('suggest 2');
+            await call('read engine 1 1');
+            const hint=await call('read engine 2 1');
+            const id=hint.match(/accept (\d+) NAME/)?.[1];
+            assert.ok(id,hint);
+            await call('accept '+id+' engineview');
+            assert.match(await call('engineview 1 1'), /vocabulary/);
+            assert.match(await call('stats'), /3 requests .*tokens saved/);
+            await call('suggest off');
             assert.match(await call('bind codefn match engine fn -- refresh'), /fn refresh/);
             assert.match(await call('batch\ncodefn resolve\nserverfn st'), /async fn st/);
             assert.match(await call('batch srcdiff testdiff vocabdiff'), /\[3 vocabdiff\]/);

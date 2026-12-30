@@ -204,6 +204,62 @@ hello = "Hello {{name}}"
 }
 
 #[test]
+fn session_estimates_and_opt_in_suggestions() {
+    let root = fixture();
+    let dir = root.path();
+    fs::write(dir.join("Player.cs"), "first\nsecond\nthird\n").unwrap();
+    let mut s = Session::open_with_dictionary(dir, None).unwrap();
+    assert!(s.line("stats").unwrap().contains("0 requests"));
+    let estimate = s.line("stats read player 1 1").unwrap();
+    assert!(estimate.contains("~4 typed"));
+    assert_eq!(
+        ok(cli(dir, &["stats", "read", "player", "1", "1"])).trim(),
+        estimate.trim()
+    );
+    assert!(s.line("read missing.txt").is_err());
+    assert!(s.line("stats").unwrap().contains("0 requests"));
+    assert!(s.line("suggest 1").is_err());
+    s.line("suggest 2").unwrap();
+    assert_eq!(s.line("read player 1 1").unwrap().trim(), "first");
+    assert_eq!(s.line("stats").unwrap(), estimate);
+    let hit = s.line("read player 2 1").unwrap();
+    assert!(hit.contains("2x aliases \"read player\""), "{hit}");
+    assert!(hit.contains("accept 1 NAME"));
+    assert!(!s.line("read player 3 1").unwrap().contains("hint"));
+    s.line("accept 1 playerlines").unwrap();
+    assert_eq!(s.line("playerlines 2 1").unwrap().trim(), "second");
+    assert!(!s.line("suggest").unwrap().contains("playerlines"));
+    assert!(s.line("accept 1 duplicate").is_err());
+    assert!(
+        !fs::read_to_string(dir.join(".supertoken.toml"))
+            .unwrap()
+            .contains("playerlines")
+    );
+    s.line("stats reset").unwrap();
+    let body = "This is a repeated test phrase with  spaces.";
+    for _ in 0..2 {
+        assert_eq!(s.line(&format!("expand {body}")).unwrap(), body);
+    }
+    assert!(s.line("suggest").unwrap().contains("accept 2 NAME"));
+    s.line("accept 2 phrase").unwrap();
+    s.line("stats reset").unwrap();
+    assert_eq!(s.line("phrase").unwrap(), body);
+    assert!(s.line("stats").unwrap().contains("~9 tokens saved"));
+    s.line("suggest off").unwrap();
+    s.line("batch\nexpand another repeated phrase\nexpand another repeated phrase")
+        .unwrap();
+    assert!(s.line("stats").unwrap().contains("3 requests"));
+    assert!(!s.line("suggest").unwrap().contains("accept"));
+    assert!(
+        !Session::open_with_dictionary(dir, None)
+            .unwrap()
+            .line("stats")
+            .unwrap()
+            .contains("3 requests")
+    );
+}
+
+#[test]
 fn bind_then_batch_cli() {
     let root = fixture();
     let dir = root.path();

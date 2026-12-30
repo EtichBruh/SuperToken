@@ -107,6 +107,19 @@ fn stdio_client_can_discover_and_reuse_words() {
             .to_owned()
     };
     assert!(call("find git changed", false).contains("merge base"));
+    call("stats reset", false);
+    call("suggest 2", false);
+    for _ in 0..2 {
+        assert_eq!(
+            call("expand repeated phrase for tool", false),
+            "repeated phrase for tool"
+        );
+    }
+    assert!(call("stats", false).contains("2 requests"));
+    assert!(call("suggest", false).contains("accept 1 NAME"));
+    call("accept 1 phrase", false);
+    assert_eq!(call("phrase", false), "repeated phrase for tool");
+    call("suggest off", false);
     assert!(call("preview indexcheck", false).contains("--check"));
     assert_eq!(call("stagefiles", false), "git add --");
     call("leave git", false);

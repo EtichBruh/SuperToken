@@ -16,6 +16,39 @@ pub enum Plan {
 }
 
 impl Plan {
+    // Approximate what a person would type, excluding transport and safety flags.
+    // These strings are for measurement only and never sent to a shell.
+    pub(crate) fn baseline(&self) -> Option<usize> {
+        Some(match self {
+            Info(_) => return None,
+            Snippet(text) => text.len(),
+            Git(args) => {
+                3 + args
+                    .iter()
+                    .filter(|s| !matches!(s.as_str(), "--no-ext-diff" | "--no-textconv"))
+                    .map(|s| 1 + s.len())
+                    .sum::<usize>()
+            }
+            Pwsh {
+                script,
+                path,
+                data,
+                count,
+            } => match *script {
+                FILES => format!("Get-ChildItem -LiteralPath '{path}' -Force -Name"),
+                MATCH => {
+                    format!("Select-String -LiteralPath '{path}' -SimpleMatch -Pattern '{data}'")
+                }
+                TAIL => format!("Get-Content -LiteralPath '{path}' -Tail {count}"),
+                _ => format!(
+                    "Get-Content -LiteralPath '{path}' | Select-Object -Skip {} -First {count}",
+                    data.parse::<u32>().unwrap_or(1).saturating_sub(1)
+                ),
+            }
+            .len(),
+        })
+    }
+
     pub fn preview(&self) -> String {
         match self {
             Info(value) | Snippet(value) => value.clone(),

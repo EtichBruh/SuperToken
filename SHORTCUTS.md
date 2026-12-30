@@ -6,6 +6,10 @@ Run `.\st` from this folder, or `..\st --root ..` from `src`. The executable is 
 |---|---|
 | `groups`, `list [group]`, `find words` | Show group state, list available names or filter the catalog |
 | `preview REQUEST` | Inspect a resolved request without dispatch |
+| `stats REQUEST` | Estimate input tokens saved without running the request |
+| `stats`, `stats reset` | Show or reset session estimates |
+| `suggest`, `suggest N`, `suggest off` | List repeated inputs, set threshold (default 3) or clear and disable tracking |
+| `accept ID NAME` | Save a suggested alias or text word in this session |
 | `bind [SCOPE] NAME VERB ... [-- ARGS]` | Run and save the prefix on success. MCP defaults to session. The CLI needs project or global. |
 | `batch srcdiff testdiff vocabdiff` | Up to 16 reads. For multiword items use one line each after a standalone `batch` in MCP, or quote each CLI item. |
 | `files [path]` | PowerShell Get-ChildItem, sorted immediate children including hidden entries |
