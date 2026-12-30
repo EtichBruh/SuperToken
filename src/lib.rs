@@ -101,6 +101,7 @@ const CONTROLS: &[&str] = &[
     "plugin",
     "workspace",
     "fill",
+    "inter",
     "fmt",
     "version",
 ];
@@ -115,7 +116,8 @@ bind [SCOPE] NAME VERB ... [-- ARGS] (default session, CLI needs project or glob
 batch WORD WORD (CLI: quote each multiword request, plugin/MCP: batch then one per line)
 Session: use GROUP... | leave GROUP... | capture WORD REQUEST
 Plugin: @st display WORD | @st session clear
-Inline: fmt echo {word} or fmt {struct Player}. Escape braces as {{ and }}.
+Implicit: inter echo word (whole words, @word stays literal, @@ prints @).
+Explicit: fmt echo {word} or fmt {struct Player}. Escape braces as {{ and }}.
 Legacy: expand TEXT with @word references and @@ for a literal at sign. Quote '@word' in PowerShell.
 Arguments: fill VERB ARGS expands text inside slots, e.g. fill match engine @term
 Run list for all available requests. Use ./name for a literal path.";
@@ -572,7 +574,54 @@ impl Session {
         Ok(Plan::Info(result))
     }
 
-    /// One pass over the source. Never feed an insertion back into the parser.
+    // A bare word can only supply data. A parameterized template needs fmt.
+    fn implicit_value(&self, word: &str) -> Option<&str> {
+        for group in ["text", "paths", "boilerplate"] {
+            if self.active.contains(group)
+                && let Some(value) = self.vocab.group(group)?.get(word)
+                && (group != "boilerplate" || !value.contains("{{name}}"))
+            {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn inter(&self, mut source: &str) -> Result<String> {
+        let mut out = String::new();
+        // Advance through the source only. Never scan an inserted value.
+        while !source.is_empty() {
+            let body = source.strip_prefix('@').unwrap_or(source);
+            let end = body
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(body.len());
+            let (word, tail) = body.split_at(end);
+            let (piece, rest) = if let Some(after) = source.strip_prefix("@@") {
+                ("@", after)
+            } else if word.is_empty() {
+                source.split_at(source.chars().next().unwrap().len_utf8())
+            } else if body.len() != source.len() {
+                // Keep unknown @mentions intact. Only a known word needs escaping.
+                let literal = if self.implicit_value(word).is_some() {
+                    word
+                } else {
+                    &source[..end + 1]
+                };
+                (literal, tail)
+            } else {
+                self.vocab.check_conflict(word)?;
+                (self.implicit_value(word).unwrap_or(word), tail)
+            };
+            if out.len() + piece.len() > 1024 * 1024 {
+                return Err("expansion exceeds 1 MiB".into());
+            }
+            out.push_str(piece);
+            source = rest;
+        }
+        Ok(out)
+    }
+
+    /// Explicit slots. Never feed an insertion back into the parser.
     fn interpolate(&self, mut source: &str) -> Result<String> {
         let mut out = String::new();
         while let Some(at) = source.find(['{', '}']) {
@@ -615,6 +664,9 @@ impl Session {
     }
 
     pub fn resolve(&self, words: &[&str]) -> Result<Plan> {
+        if let ["inter", rest @ ..] = words {
+            return self.inter(&rest.join(" ")).map(Plan::Snippet);
+        }
         if let ["fmt", rest @ ..] = words {
             return self.interpolate(&rest.join(" ")).map(Plan::Snippet);
         }

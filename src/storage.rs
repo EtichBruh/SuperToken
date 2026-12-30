@@ -213,7 +213,14 @@ impl Session {
                "SELECT markers,typed,expanded FROM edits WHERE id=?1 AND root=?2 AND updated>=unixepoch()-86400",
                params![sid,key], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(db_error)?.unwrap_or_default();
             let delta = expanded.saturating_add(3) / 4 - typed.saturating_add(3) / 4;
-            out.push_str(&format!("Proposed edits: {markers} markers | {typed} -> {expanded} bytes | ~{delta} generation tokens saved\n"));
+            let change = if delta < 0 {
+                format!("~{} extra generation tokens", -delta)
+            } else {
+                format!("~{delta} generation tokens saved")
+            };
+            out.push_str(&format!(
+                "Proposed edits: {markers} markers | {typed} -> {expanded} bytes | {change}\n"
+            ));
         }
         let saved = serde_json::to_vec(&(&session.memory, &session.active, &session.usage))
             .map_err(|e| e.to_string())?;

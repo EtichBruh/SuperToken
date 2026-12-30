@@ -253,6 +253,8 @@ fn session_estimates_and_opt_in_suggestions() {
             || s.line("stats").unwrap().contains("returned 7 bytes")
     );
     let hit = s.line("read player 2 1").unwrap();
+    assert!(!hit.contains("hint"), "{hit}");
+    let hit = s.line("suggest").unwrap();
     assert!(hit.contains("2x aliases \"read player\""), "{hit}");
     assert!(hit.contains("accept 1 NAME"));
     assert!(!s.line("read player 3 1").unwrap().contains("hint"));
@@ -634,4 +636,93 @@ fn rejects_junction_outside_workspace() {
         assert!(!cli(root.path(), &args).status.success());
     }
     assert!(!other.path().join("new.txt").exists());
+}
+
+#[test]
+fn hints_need_enough_reuse_to_cover_setup() {
+    let dir = tempdir().unwrap();
+    let mut s = Session::open_with_dictionary(dir.path(), None).unwrap();
+    let path = format!("{}.txt", "very_long_repeated_project_path_".repeat(4));
+    fs::write(dir.path().join(&path), "hello").unwrap();
+    let query = format!("read {path} 1 1");
+    assert!(!s.line(&query).unwrap().contains("hint"));
+    assert!(!s.line(&query).unwrap().contains("hint"));
+    assert!(s.line(&query).unwrap().contains("accept 1 NAME"));
+    assert!(!s.line(&query).unwrap().contains("hint"));
+}
+
+#[test]
+fn implicit_words_are_single_pass_and_never_resolve_commands() {
+    let root = fixture();
+    let mut s = Session::open_with_dictionary(root.path(), None).unwrap();
+    s.line("session text base origin/main").unwrap();
+    s.line("session text server src/game").unwrap();
+    s.line("session text myString server {base} $(throw 2)")
+        .unwrap();
+    s.line("session boilerplate fixed pub struct T;").unwrap();
+    assert_eq!(
+        s.line("inter git diff base -- server/player").unwrap(),
+        "git diff origin/main -- src/game/Player.cs"
+    );
+    assert_eq!(
+        s.line("inter echo  myString!\t@server @@ @missing")
+            .unwrap(),
+        "echo  server {base} $(throw 2)!\tserver @ @missing"
+    );
+    assert_eq!(
+        s.line("inter serverless SERVER x_server server9 3server \u{3b2}server")
+            .unwrap(),
+        "serverless SERVER x_server server9 3server \u{3b2}server"
+    );
+    assert_eq!(
+        s.line("inter status newfiles model User fixed").unwrap(),
+        "status newfiles model User pub struct T;"
+    );
+    assert_eq!(
+        s.line("inter {server}\n    server").unwrap(),
+        "{src/game}\n    src/game"
+    );
+    assert_eq!(
+        s.line("fmt server {server} {model User}").unwrap(),
+        "server src/game class User {}\n"
+    );
+    assert_eq!(
+        s.display("inter server/player").unwrap(),
+        "src/game/Player.cs"
+    );
+    s.line("capture saved inter base  server").unwrap();
+    assert_eq!(s.line("inter saved").unwrap(), "origin/main  src/game");
+    let batch = s.line("batch\ninter echo  server\nfmt {player}").unwrap();
+    assert!(batch.contains("echo  src/game") && batch.contains("Player.cs"));
+    s.line("leave paths").unwrap();
+    assert_eq!(s.line("inter player server").unwrap(), "player src/game");
+    assert!(s.line("session text inter invalid").is_err());
+    let large = "x".repeat(4096);
+    s.line(&format!("session text huge {large}")).unwrap();
+    assert!(s.line(&format!("inter {}", "huge ".repeat(257))).is_err());
+    assert_eq!(
+        ok(cli(root.path(), &["inter", "file: player"])),
+        "file: Player.cs"
+    );
+}
+
+#[test]
+fn shared_report_example_matches_the_readme() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/test-report");
+    let mut s = Session::open_with_dictionary(&dir, None).unwrap();
+    assert_eq!(s.line("totals").unwrap().trim(), "3 passed, 0 failed");
+    let head = s.line("firsttwo").unwrap();
+    let body = s.line("raw report").unwrap();
+    // Raw preserves file endings, range reads use platform endings.
+    assert!(head.lines().eq(body.lines().take(2)));
+    assert_eq!(head.lines().count(), 2);
+    let link = "See [Checkout integration tests](artifacts/windows-x64/integration/checkout/summary.txt) on Windows Server 2025 (x64).";
+    assert_eq!(
+        s.line("inter See [suite](report) on runner.").unwrap(),
+        link
+    );
+    assert_eq!(
+        s.line("fmt See [{suite}]({report}) on {runner}.").unwrap(),
+        link
+    );
 }

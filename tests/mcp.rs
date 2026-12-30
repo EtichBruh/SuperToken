@@ -120,6 +120,10 @@ fn stdio_client_can_discover_and_reuse_words() {
     assert!(call("suggest", false).contains("accept 1 NAME"));
     call("accept 1 phrase", false);
     assert_eq!(call("phrase", false), "repeated phrase for tool");
+    assert_eq!(
+        call("inter say  phrase", false),
+        "say  repeated phrase for tool"
+    );
     call("suggest off", false);
     assert!(call("preview indexcheck", false).contains("--check"));
     assert_eq!(call("stagefiles", false), "git add --");

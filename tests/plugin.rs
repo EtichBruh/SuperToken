@@ -45,6 +45,8 @@ fn shell_expands_through_bundled_cli_and_keeps_data_literal() {
         ("@st source", "literal $test"),
         ("@st raw example", "literal $test"),
         ("@st cmd", "Write-Output SHOULD_NOT_RUN"),
+        ("@st inter echo  cmd", "echo  Write-Output SHOULD_NOT_RUN"),
+        ("@st inter example\n @example", "example file.txt\n example"),
         ("@st batch source cmd", "[2 cmd]"),
     ] {
         let reply = send(root, "PreToolUse", "Bash", query);
@@ -122,6 +124,12 @@ fn patch_snippets_preserve_structure_and_indentation() {
         output,
         "*** Begin Patch\n*** Update File: file.cs\n@@\n-@st record Old\n+  public sealed record New(int Id, string Name);\n+one\n+*** Delete File: other.txt\n+-removed\n+@st example\n+@decorator\n*** End Patch"
     );
+    let implicit = "*** Begin Patch\n*** Add File: a\n+  @st inter say  example\n*** End Patch";
+    let out = send(root, "PreToolUse", "apply_patch", implicit);
+    assert_eq!(
+        out["hookSpecificOutput"]["updatedInput"]["command"],
+        "*** Begin Patch\n*** Add File: a\n+  say  one\n+  *** Delete File: other.txt\n+  -removed\n+  @st example\n*** End Patch"
+    );
     let plain = "*** Begin Patch\n*** Add File: a\n+@record Foo\n*** End Patch";
     let escaped = "*** Begin Patch\r\n*** Add File: a\r\n+  @@st record Old\r\n*** End Patch";
     assert_eq!(
@@ -153,6 +161,16 @@ fn session_guidance_and_fixed_category_suggestions() {
             .contains("@st")
     );
     assert_eq!(send(root, "PreToolUse", "Bash", "echo private"), json!({}));
+    for command in [
+        "git status",
+        "git status -sb",
+        "git status --short --branch",
+        "git diff --cached",
+    ] {
+        for _ in 0..4 {
+            assert_eq!(send(root, "PreToolUse", "Bash", command), json!({}));
+        }
+    }
     assert!(!root.join("data").exists());
     for i in 1..=5 {
         let reply = send(root, "PreToolUse", "Bash", "git diff --cached --stat");
@@ -209,7 +227,7 @@ fn session_survives_processes_without_crossing_workspaces() {
     ask("use text");
     ask("suggest 2");
     ask("read file.txt 1 1");
-    assert!(ask("read file.txt 2 1").contains("accept"));
+    assert!(!ask("read file.txt 2 1").contains("accept"));
     let hint = ask("suggest");
     let id = hint
         .split_once("accept ")
@@ -402,6 +420,9 @@ fn quotes_survive_both_windows_shells_and_patch_counts_are_separate() {
     );
     ask("stats reset");
     assert!(ask("stats").contains("0 markers"));
+    let small = "*** Begin Patch\n*** Add File: a\n+@st inter ok\n*** End Patch";
+    send(root, "PreToolUse", "apply_patch", small);
+    assert!(ask("stats").contains("extra generation tokens"));
 }
 
 #[test]
@@ -477,6 +498,8 @@ fn command_estimate_rounds_the_batch_once() {
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("a"), "ok").unwrap();
     let ask = |line: &str| plugin(&root, "counts", line).unwrap();
+    let estimate = ask("stats inspect files");
+    assert!(estimate.contains("extra input tokens"), "{estimate}");
     ask("batch\nraw ./a\nraw ./a\nraw ./a");
     let stats = ask("stats");
     // @st batch + three newline-delimited raw requests = 33 bytes.

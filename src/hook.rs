@@ -4,8 +4,8 @@ use std::io::{Read, Seek, Write};
 use std::path::Path;
 use supertoken::{Plan, Result, Session};
 
-const INTRO: &str = "SuperToken: shell @st WORD ARGS or @st batch WORD WORD. Patch addition +@st TEMPLATE NAME. Interpolate @st fmt {word}. Escape @@st.";
-const CLAUDE_INTRO: &str = "SuperToken: start a Bash or PowerShell command with @st WORD ARGS or @st batch WORD WORD. In Write content or Edit new_string a whole line @st TEMPLATE NAME expands. Interpolate @st fmt {word}. Escape @@st.";
+const INTRO: &str = "Shell @st WORD ARGS (batch, inter word, fmt {word}). Patch +@st TEMPLATE NAME. Escape @@st. Prefer shorter literals.";
+const CLAUDE_INTRO: &str = "Bash/PowerShell @st WORD ARGS (batch, inter word, fmt {word}). Write content or Edit new_string: line @st TEMPLATE NAME. Escape @@st. Prefer shorter literals.";
 const MAX_PATCH: usize = 1024 * 1024;
 
 /// Both hosts name a shell tool "Bash". Codex on Windows runs it in PowerShell while
@@ -309,7 +309,7 @@ fn check<'a>(request: &'a str, sid: &str) -> Result<&'a str> {
         || (request.contains(['\r', '\n'])
             && !matches!(
                 head,
-                "batch" | "session" | "project" | "global" | "expand" | "display" | "fmt"
+                "batch" | "session" | "project" | "global" | "expand" | "display" | "fmt" | "inter"
             ))
     {
         return Err("expected a SuperToken request, not shell syntax".into());
@@ -439,7 +439,14 @@ fn expire_counts(dir: &Path) {
         if Session::valid_session(id)
             && matches!(
                 kind,
-                "status" | "indexstat" | "indexcheck" | "staged" | "files" | "recent" | "mainstat"
+                "root"
+                    | "status"
+                    | "indexstat"
+                    | "indexcheck"
+                    | "staged"
+                    | "files"
+                    | "recent"
+                    | "mainstat"
             )
             && let Ok(m) = entry.path().symlink_metadata()
             && m.is_file()
@@ -456,10 +463,11 @@ fn expire_counts(dir: &Path) {
 // arguments, transcript text, paths from a tool call, or tool outputs.
 fn observe(cmd: &str, dir: &Path, session: &str) -> Option<String> {
     let (key, short) = match cmd.trim() {
-        "git status --short --branch" | "git status -sb" => ("status", "status"),
+        // Keep only commands saving at least two tokens in both benchmark
+        // encodings. In particular, plain git status has different semantics.
+        "git rev-parse --show-toplevel" => ("root", "inspect root"),
         "git diff --cached --stat" => ("indexstat", "inspect stat"),
         "git diff --cached --check" => ("indexcheck", "inspect check"),
-        "git diff --cached" => ("staged", "staged"),
         "git log --oneline -n 5" | "git log --oneline -5" => ("recent", "log 5"),
         "git diff --stat main...HEAD" => ("mainstat", "stat main"),
         _ => return None,
@@ -493,5 +501,5 @@ fn observe(cmd: &str, dir: &Path, session: &str) -> Option<String> {
     n[0] += 1;
     file.rewind().ok()?;
     file.write_all(&n).ok()?;
-    (n[0] == 3).then(|| format!("Repeated Git query. Use @st {short} next time."))
+    (n[0] == 3).then(|| format!("Shortcut: @st {short}"))
 }

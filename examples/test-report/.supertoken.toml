@@ -1,0 +1,10 @@
+[paths]
+report = "artifacts/windows-x64/integration/checkout/summary.txt"
+
+[aliases]
+totals = "tail report 1"
+firsttwo = "read report 1 2"
+
+[text]
+suite = "Checkout integration tests"
+runner = "Windows Server 2025 (x64)"

@@ -1,12 +1,38 @@
 # SuperToken
 
-Source builds require Rust 1.91 or later and PowerShell 7. Check a binary with `.\st --version`.
+SuperToken gives coding agents reusable words for commands, paths and code. Define a path once in the repository, then use `@st totals` to read the latest test result or `@st inter See [suite](report) on runner.` to write a Markdown link. The Rust plugin expands the request locally.
 
-**[Install SuperToken Hooks for Codex on Windows](CODEX-PLUGIN.md)** to use `@st` in shell calls and patches, or **[install it for Claude Code](CLAUDE-PLUGIN.md)** to use `@st` in Bash, PowerShell, Write and Edit. The plugin includes a session clipboard, suggestions and batches. It runs locally without an MCP server. The standard CLI and optional MCP setup below remain available separately.
+**[Install for Codex](CODEX-PLUGIN.md)** | **[Install for Claude Code](CLAUDE-PLUGIN.md)** | **[Windows CLI](#quick-start-on-windows)**
 
-**[Try the checkout example](examples/typed-ids/)**. Four markers expand into 107 lines of Rust. Run `.\examples\typed-ids\run.ps1` to see the patch and verify that the compiler catches a swapped customer and order. The replay works without a Codex account.
+## Estimated output tokens saved
 
-SuperToken is a local Rust tool that gives coding agents reusable words for Git queries, PowerShell reads and code snippets. Its goal is to spend fewer tokens repeating commands and fewer tool calls waiting for results.
+| Example | Literal tokens | With SuperToken | Saved |
+|---|---:|---:|---:|
+| Read the last line of a test report | 19 | 3 | 84% |
+| Read the first two lines | 20 | 4 | 80% |
+| Read the whole report | 17 | 4 | 76% |
+| Write a Markdown link with `inter` | 29 | 12 | 59% |
+| Generate a Rust patch for four typed IDs | 890 | 50 | 94% |
+
+[Reproduce the counts](examples/test-report/bench.py) with `python -B examples/test-report/bench.py` after building. These are `o200k_base` counts of the text the model generates, including each `@st` marker and the full patch framing. They assume an existing dictionary and exclude setup, tool wrappers, returned data and retries. The live `stats` counter uses a cheaper four-byte estimate.
+
+**Keep short commands native.** Plain `git status` takes two tokens. `@st status` takes three and requests the different `git status -sb` format. The plugin skips status suggestions. For several independent reads, `@st batch` can save tool calls even when the words themselves save little.
+
+### PowerShell examples
+
+Open [the test-report example](examples/test-report/) as the workspace. Its [shared dictionary](examples/test-report/.supertoken.toml) defines `report`, `firsttwo` and `totals`. The right column shows equivalent commands for this UTF-8 file. SuperToken can read it directly in Rust.
+
+| Agent sends in a hooked PowerShell call | Equivalent PowerShell |
+|---|---|
+| `@st totals` | `gc 'artifacts/windows-x64/integration/checkout/summary.txt' -Tail 1` |
+| `@st firsttwo` | `gc 'artifacts/windows-x64/integration/checkout/summary.txt' -TotalCount 2` |
+| `@st raw report` | `gc -Raw 'artifacts/windows-x64/integration/checkout/summary.txt'` |
+
+`gc` is PowerShell's alias for `Get-Content`. In a regular terminal, run `.\st --root examples/test-report totals` from the repository root.
+
+[Try the Rust checkout example](examples/typed-ids/) with `.\examples\typed-ids\run.ps1`. Four markers produce 107 lines of Rust. The replay verifies that the compiler catches a swapped customer and order without requiring a Codex account.
+
+## How it works
 
 Suppose an agent keeps checking which player files changed since `main`. Give the path a name and bind the part of the command that stays the same.
 
@@ -22,6 +48,8 @@ The dictionary lives in the repository so a teammate can use the same words afte
 ## Quick start on Windows
 
 ### 1. Get the executable
+
+Source builds require Rust 1.91 or later and PowerShell 7. Check a binary with `.\st --version`.
 
 Open PowerShell 7. Choose **one** option.
 
@@ -138,16 +166,25 @@ A batch validates up to 16 read-only requests, then runs them in order. A malfor
 
 ### Interpolate words into text and edits
 
-In a hooked Codex or Claude shell, send these as two separate requests.
+Send these two requests separately in a hooked Codex or Claude shell.
 
 ```text
 @st session text myString the checkout
-@st $"echo {myString}"
+@st inter echo myString
 ```
 
-The second request returns `echo the checkout` as text. It never evaluates the result as shell code. The marker must start the command. In an ordinary terminal use `.\st fmt 'Hello {player}'` in a project with a player word. Session words belong to their host.
+The second request returns `echo the checkout` as literal text. It never runs the generated command. Use the same marker on a line in a Claude Write or Edit, or prefix it with `+` in a Codex patch addition.
 
-- `@st fmt Hello {myString}` is the unquoted equivalent. Double braces produce literal braces. Slots support text, captured results, paths and templates such as `{struct Player}`. Commands and nested expansions are rejected or left as data.
+| Request | Rendered text |
+|---|---|
+| `@st inter echo myString` | `echo the checkout` |
+| `@st inter myString, @myString, myString2` | `the checkout, myString, myString2` |
+| `@st fmt myString = {myString}` | `myString = the checkout` |
+| `@st $"echo {myString}"` | `echo the checkout` |
+
+- **Implicit** `inter` substitutes case-sensitive whole words from active text, captures, paths and argument-free boilerplate. Letters, digits and underscores form words. Punctuation, spacing, unknown names, command aliases and built-in operations stay literal. A slash separates words, so `folder/file` can expand two paths. Escape a known word with `@word` or use `@@` for a literal at sign.
+- **Explicit** `fmt` expands only braced slots and reports unknown names. Use `{{` and `}}` for literal braces. Use `{struct Player}` for a template that needs an argument. Prefer `fmt` when normal prose or code contains dictionary words you want to keep.
+- Both forms expand once. In ordinary PowerShell quote the body, for example `.\st --root examples/test-report inter 'See [suite](report) on runner.'`. In a plugin the initial `@st` is required.
 - Use `@st fill match engine {term}` to insert a value into one argument of a typed operation. The value cannot create another command. The existing `@term` syntax still works.
 - In an added patch line use `+@st fmt // Generated for {myString}`. In Claude Write or Edit omit the patch plus sign. A captured value can go directly into an edit without returning its entire contents to the model.
 - For literal searches `@st match engine "fn resolve"` removes one pair of surrounding quotes. Inner spaces are preserved, including in multiline batches. A single terminal line break on a captured search term is ignored.
@@ -166,7 +203,7 @@ The CLI estimates a single operation. Plugin totals follow the chat and workspac
 
 | Field | What it measures |
 |---|---|
-| Commands | Approximate typed input against a short equivalent command. Includes the plugin marker and one batch header. Negative savings are possible. |
+| Commands | Approximate typed input against a short equivalent command. Includes the plugin marker and one batch header. Longer requests show extra tokens spent. |
 | Input and setup | Request input, with definitions, bindings, captures and acceptance also shown as a subset. Excludes stats, help and suggestion controls. |
 | Returned | Successful result bytes, including displayed snippets. Returning an expansion earns no automatic savings credit. |
 | Calls combined | Extra shell round trips avoided by batching. |
@@ -176,7 +213,7 @@ Estimates use four UTF-8 bytes per token with rounding. The fields measure diffe
 
 ### Learn from repetition
 
-SuperToken suggests an alias after three uses of a command prefix, even if the arguments vary. To try it faster, send these requests separately to `st` in this checkout.
+By default `suggest` lists a prefix after three uses, even if the arguments vary. Automatic hints wait until another equally long run with a four-byte name would recover the estimated cost of the hint and acceptance. Shorter native commands can suppress a candidate entirely. To try the list sooner, send these requests separately in a plugin or MCP session in this checkout.
 
 ```text
 suggest 2
@@ -185,7 +222,7 @@ read engine 20 5
 suggest
 ```
 
-Look for a hint like `2x aliases "read engine" → accept 1 NAME`. Use the number shown in your session, for example `accept 1 corelines`, then try `corelines 40 5`. Acceptance creates a session word only.
+Look for a list entry like `2x aliases "read engine" → accept 1 NAME`. Use the number shown in your session, for example `accept 1 corelines`, then try `corelines 40 5`. Acceptance creates a session word only.
 
 - `suggest N` sets the threshold to an integer of at least two. `suggest` lists candidates. `suggest off` clears the history and stops tracking.
 - Prefixes include a verb and path or Git ref for reads, searches and comparisons. Other multiword built-ins are matched in full. Existing equivalent words are skipped.

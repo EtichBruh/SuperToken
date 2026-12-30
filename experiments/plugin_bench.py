@@ -79,6 +79,23 @@ def main(root, plugin):
     replies=[hook("PreToolUse","Bash","git diff --cached --stat") for _ in range(4)]
     assert [bool(x) for x in replies]==[False,False,True,False]
     print("Git hint:",replies[2]["additionalContext"])
+    # Probe the actual suggestions, including their activation prefix.
+    shortcuts = {}
+    native_only = ["git status", "git status -sb", "git status --short --branch", "git diff --cached"]
+    for i, command in enumerate(native_only + [
+            "git rev-parse --show-toplevel", "git diff --cached --stat", "git diff --cached --check",
+            "git log --oneline -5", "git log --oneline -n 5", "git diff --stat main...HEAD"]):
+        payload = dict(hook_event_name="PreToolUse", tool_name="Bash", session_id=f"check-{i}",
+                       cwd=str(root), tool_input={"command": command})
+        for turn in range(3):
+            result = json.loads(sp.check_output([native, "hook"], cwd=root, env=env,
+                                                input=pack(payload).encode()))
+            if turn < 2 or command in native_only:
+                assert not result, command
+        if result:
+            message = result["hookSpecificOutput"]["additionalContext"]
+            shortcuts[command] = message.removeprefix("Shortcut: ")
+    assert len(shortcuts) == 6
     queries=["status","raw engine","read engine 1 4","batch srcdiff testdiff vocabdiff"]
     templates=["record Player","struct Inventory","rstest check_state","item Enemy"]
     patches=[]
@@ -135,6 +152,9 @@ def main(root, plugin):
     for name in ["o200k_base","cl100k_base"]:
         enc=tiktoken.get_encoding(name)
         count=lambda s:len(enc.encode_ordinary(s))
+        for literal, shortcut in shortcuts.items():
+            assert shortcut.startswith("@st ") and count(literal) - count(shortcut) >= 2, literal
+        print(name, "status kept native", count("git status"), "tokens. Verified", len(shortcuts), "Git hints.")
         print(name,"session start",count(hint),"direct MCP/shell, JS MCP/shell")
         for q in queries:
             print(q,costs(enc,q))

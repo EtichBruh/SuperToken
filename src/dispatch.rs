@@ -45,7 +45,7 @@ pub(crate) fn parse_request<'a>(line: &'a str, vocab: &Vocabulary) -> Vec<&'a st
         full.extend_from_slice(&args[start..]);
     }
     let pattern = match full.as_slice() {
-        ["fmt" | "expand", ..] => 1,
+        ["inter" | "fmt" | "expand", ..] => 1,
         ["match", _, ..] | ["inspect", "grep", ..] => 2,
         _ => return args,
     };
@@ -316,7 +316,7 @@ impl Session {
                 }
                 args = std::iter::once("batch").chain(rest.lines()).collect();
             }
-            ["expand" | "fmt", ..] => {}
+            ["expand" | "fmt" | "inter", ..] => {}
             ["session" | "global" | "project", _, _, _, ..] => {
                 let mut value = line;
                 for word in &args[..3] {

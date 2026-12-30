@@ -72,6 +72,8 @@ fn rewritten_commands_run_in_each_shell_and_stay_literal() {
     for (tool, program, args) in shells() {
         for (line, expected) in [
             ("@st source", "literal $test"),
+            ("@st inter echo  cmd", "echo  echo SHOULD_NOT_RUN"),
+            ("@st inter example\n @example", "example file.txt\n example"),
             ("  @st batch source cmd", "[2 cmd]\necho SHOULD_NOT_RUN"),
             ("@st batch\nraw example\nexpand hi", "[2 expand]\nhi"),
             (expand.as_str(), literal.as_str()),
@@ -201,6 +203,10 @@ fn guidance_and_counters_use_claude_names() {
     let text = start["hookSpecificOutput"]["additionalContext"].as_str();
     assert!(text.unwrap().contains("Edit new_string"));
     assert_eq!(event(root, "PostToolUse", "Bash", json!({})), json!({}));
+    for _ in 0..4 {
+        let reply = pre(root, "PowerShell", json!({"command":"git status -sb"}));
+        assert_eq!(reply, Value::Null);
+    }
     for i in 1..=4 {
         let hook = pre(root, "Bash", json!({"command":"git diff --cached --stat"}));
         assert_eq!(hook["additionalContext"].is_string(), i == 3);
@@ -239,12 +245,18 @@ fn duplicate_edit_lines_and_interpolation_preserve_context() {
         "[text]\nlabel='inner {label}'",
     )
     .unwrap();
+    let write = pre(
+        root,
+        "Write",
+        json!({"file_path":"x","content":"  @st inter say  label\r\n"}),
+    );
+    assert_eq!(write["updatedInput"]["content"], "  say  inner {label}\r\n");
     let old = "@st struct Foo";
-    let edit = json!({"file_path":"x","old_string":old,"new_string":format!("{old}\n{old}\n@st fmt Hello  {{label}}")});
+    let edit = json!({"file_path":"x","old_string":old,"new_string":format!("{old}\n{old}\n@st inter @label label\n@st fmt Hello  {{label}}")});
     let result = pre(root, "Edit", edit);
     let output = result["updatedInput"]["new_string"].as_str().unwrap();
     assert!(output.starts_with("@st struct Foo\n#[derive"));
-    assert!(output.ends_with("Hello  inner {label}"));
+    assert!(output.ends_with("label inner {label}\nHello  inner {label}"));
     assert_eq!(output.matches("pub struct Foo").count(), 1);
     let cmd = pre(root, "PowerShell", json!({"command":"@st stats"}));
     let out = Command::new("pwsh")
@@ -258,7 +270,7 @@ fn duplicate_edit_lines_and_interpolation_preserve_context() {
         ])
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("2 markers"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("4 markers"));
     let manifest: Value =
         serde_json::from_str(include_str!("../claude/.claude-plugin/marketplace.json")).unwrap();
     assert!(manifest.get("description").is_none());

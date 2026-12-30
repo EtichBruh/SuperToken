@@ -12,6 +12,15 @@ struct Candidate {
 }
 
 impl Candidate {
+    // Estimate another equally long run with a four-byte alias. Explicit
+    // "suggest" still lists candidates at the user's chosen threshold.
+    fn worth_announcing(&self) -> bool {
+        let saved = tokens(self.value.len()).saturating_sub(tokens("NAME".len()));
+        let overhead = tokens(self.hint().len() + "\n[hint: ]".len())
+            + tokens(format!("@st accept {} NAME", self.id).len());
+        saved.saturating_mul(self.hits) > overhead
+    }
+
     fn hint(&self) -> String {
         let preview: String = self.value.chars().take(48).collect();
         let more = if self.value.len() > preview.len() {
@@ -66,9 +75,13 @@ fn tokens(bytes: usize) -> u64 {
 
 impl Metrics {
     fn summary(&self) -> String {
-        let delta = i128::from(self.expanded) - i128::from(self.typed);
+        let delta = if self.typed > self.expanded {
+            format!("~{} extra input tokens", self.typed - self.expanded)
+        } else {
+            format!("~{} input tokens saved", self.expanded - self.typed)
+        };
         format!(
-            "{} requests | commands ~{} typed / ~{} literal | ~{delta} input tokens saved (4 bytes/token)\nInput ~{} incl. setup ~{} | returned {} bytes | {} calls combined",
+            "{} requests | commands ~{} typed / ~{} literal | {delta} (4 bytes/token)\nInput ~{} incl. setup ~{} | returned {} bytes | {} calls combined",
             self.calls,
             self.typed,
             self.expanded,
@@ -134,7 +147,7 @@ impl Usage {
         let item = self
             .recent
             .iter_mut()
-            .find(|v| !v.announced && v.hits >= self.threshold)?;
+            .find(|v| !v.announced && v.hits >= self.threshold && v.worth_announcing())?;
         item.announced = true;
         Some(item.hint())
     }
@@ -161,6 +174,11 @@ impl Session {
                 tokens(bytes + marker)
             };
             metrics.expanded += tokens(size);
+            // Do not nudge an agent into investing in a prefix when the
+            // native command is already as cheap as this request.
+            if tokens(size) <= tokens(bytes + marker) {
+                return;
+            }
         }
         let words = match words {
             ["git" | "pwsh", rest @ ..] => rest,

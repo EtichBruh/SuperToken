@@ -27,7 +27,7 @@ The requests, batches and session commands are the same as [in Codex](CODEX-PLUG
 
 ## Templates in edits
 
-Use `@st fmt Hello {name}` or `@st $"Hello {name}"` on its own line. Values render once. Use `{{` or `}}` for literal braces. See the [request guide](README.md#interpolate-words-into-text-and-edits).
+Use `@st inter Hello name`, `@st fmt Hello {name}` or `@st $"Hello {name}"` on its own line. Values render once. Use `{{` or `}}` for literal braces. See the [request guide](README.md#interpolate-words-into-text-and-edits).
 
 A whole line `@st TEMPLATE NAME` in Write `content` or Edit `new_string` expands before the file changes. Indentation and line endings are kept.
 

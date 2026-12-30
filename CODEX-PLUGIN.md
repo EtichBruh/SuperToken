@@ -25,7 +25,7 @@ if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne (Get-Content "$zip.sha256" -R
 
 ## Requests to try
 
-Use `@st fmt echo {myString}` or `@st $"echo {myString}"` to produce text. A patch addition such as `+@st fmt // Owner: {owner}` inserts the rendered line. Slots cannot run commands. See [interpolation](README.md#interpolate-words-into-text-and-edits).
+Use `@st inter echo myString`, `@st fmt echo {myString}` or `@st $"echo {myString}"` to produce text. A patch addition such as `+@st fmt // Owner: {owner}` inserts the rendered line. Slots cannot run commands. See [interpolation](README.md#interpolate-words-into-text-and-edits).
 
 | Codex shell input | Effect |
 |---|---|
@@ -92,7 +92,9 @@ The [SQLite store](src/storage.rs) lives at `%TEMP%\supertoken-sessions-v1.sqlit
 
 Captures, session vocabulary, active groups, suggestion candidates and counters are stored **unencrypted**. Avoid secrets. State is limited to 2 MiB per session and expires after 24 hours without a successful shell request. Expired entries are removed on the next successful plugin shell transaction. Use `@st session clear` to remove the current entry immediately. The command doesn't change the global or project dictionary.
 
-The pre-hook separately counts six known Git query shapes, including failed attempts. It stores one byte per session and category under `PLUGIN_DATA/counts` and suggests a shortcut on the third match. Those counters are independent of session suggestions and resets. Old Git hint files are pruned on session start. Stats separate command input, returned bytes and proposed edit savings. See the [accounting guide](README.md#estimate-saved-tokens). `display` provides plain text. The optional MCP adapter provides an inline widget. Neither integration can rewrite final chat prose.
+The pre-hook separately counts five Git query categories with at least two tokens of savings per reuse in both tested encodings, including failed attempts. It stores one byte per session and category under `PLUGIN_DATA/counts` and suggests a shortcut on the third match. Those counters are independent of session suggestions and resets. Old Git hint files are pruned on session start. Stats separate command input, returned bytes and proposed edit savings. See the [accounting guide](README.md#estimate-saved-tokens). `display` provides plain text. The optional MCP adapter provides an inline widget. Neither integration can rewrite final chat prose.
+
+The 0.4 startup message costs 31 tokens in `o200k_base` and 30 in `cl100k_base`. A one-off `git status` is shorter on its own. Use a marker when the generated text or repeated query is long enough to make up the difference. [Reproduce the example counts](examples/test-report/).
 
 ## Historical 0.2.1 comparison
 

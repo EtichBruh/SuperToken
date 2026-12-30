@@ -25,7 +25,9 @@ impl Plan {
             Raw(path) => format!("gc -Raw '{path}'").len(),
             Git(args) if args.first().is_some_and(|s| s == "status") => "git status -sb".len(),
             Git(args) => {
-                3 + args
+                // A trailing path separator with no paths is optional.
+                let end = args.len() - usize::from(args.last().is_some_and(|s| s == "--"));
+                3 + args[..end]
                     .iter()
                     .filter(|s| !matches!(s.as_str(), "--no-ext-diff" | "--no-textconv"))
                     .map(|s| 1 + s.len())
