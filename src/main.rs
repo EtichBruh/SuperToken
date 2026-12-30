@@ -1,3 +1,4 @@
+mod hook;
 mod mcp;
 
 use std::{
@@ -8,6 +9,9 @@ use supertoken::{Result, Session};
 
 fn cli() -> Result<i32> {
     let argv: Vec<_> = std::env::args().skip(1).collect();
+    if argv == ["hook"] {
+        return hook::stdio();
+    }
     let words: Vec<_> = argv.iter().map(String::as_str).collect();
     let (root, request) = match words.as_slice() {
         ["--root", path, rest @ ..] => (PathBuf::from(path), rest),

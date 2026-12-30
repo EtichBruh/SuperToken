@@ -1,0 +1,20 @@
+{
+  "name": "supertoken-local",
+  "interface": {
+    "displayName": "SuperToken Local"
+  },
+  "plugins": [
+    {
+      "name": "supertoken-hooks",
+      "source": {
+        "source": "local",
+        "path": "./plugins/supertoken-hooks"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

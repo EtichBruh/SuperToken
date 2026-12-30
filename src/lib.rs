@@ -95,6 +95,7 @@ const CONTROLS: &[&str] = &[
     "preview",
     "write",
     "mcp",
+    "hook",
     "workspace",
     "fill",
 ];

@@ -22,6 +22,7 @@ workflow = ".github/workflows/release.yml"
 view = "ui/result.html"
 dispatch = "src/dispatch.rs"
 usage = "src/usage.rs"
+pluginhook = "src/hook.rs"
 
 [aliases]
 recent = "log 5"
@@ -43,6 +44,7 @@ indexstat = "inspect stat"
 guide = "read shortcuts"
 dispatchfn = "match dispatch fn"
 usagefn = "match usage fn"
+hookfn = "match pluginhook fn"
 
 [text]
 about = "SuperToken expands short, scoped requests into local operations or reusable text."
