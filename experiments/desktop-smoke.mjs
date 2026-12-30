@@ -58,6 +58,7 @@ try {
         assert.equal(resolve(workspace.replace(/^\\\\\?\\/,'')).toLowerCase(),cwd.toLowerCase());
         if (!demo) {
             for (const tool of ['st','display']) await call('expand st_probe_7834',tool);
+            assert.match(await call('raw engine'), /pub struct Session/);
             await call('stats reset');
             await call('suggest 2');
             await call('read engine 1 1');

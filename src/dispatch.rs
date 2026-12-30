@@ -72,8 +72,14 @@ impl Session {
         hint: bool,
     ) -> Result<Output> {
         let show = hint && matches!(plan, Plan::Git(_) | Plan::Pwsh { .. });
+        let exact = persistent && matches!(plan, Plan::Raw(_));
         let baseline = persistent.then(|| plan.baseline()).flatten();
         let mut out = run(self.root(), plan)?;
+        if exact && out.stdout.len() > LIMIT {
+            return Err(
+                "raw exceeds 64 KiB, use read for ranges or the CLI for the whole file".into(),
+            );
+        }
         if out.code == 0
             && let Some(size) = baseline
         {
@@ -92,7 +98,11 @@ impl Session {
         // Validate the entire read-only batch before launching any child.
         let mut plans = Vec::new();
         for (i, entry) in entries.iter().enumerate() {
-            let item: Vec<_> = entry.split_whitespace().collect();
+            let item: Vec<_> = if let Some(body) = entry.trim_start().strip_prefix("expand ") {
+                vec!["expand", body]
+            } else {
+                entry.split_whitespace().collect()
+            };
             let Some(&verb) = item.first() else {
                 return Err("empty batch item".into());
             };

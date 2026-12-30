@@ -14,6 +14,7 @@ Run `.\st` from this folder, or `..\st --root ..` from `src`. The executable is 
 | `batch srcdiff testdiff vocabdiff` | Up to 16 reads. For multiword items use one line each after a standalone `batch` in MCP, or quote each CLI item. |
 | `files [path]` | PowerShell Get-ChildItem, sorted immediate children including hidden entries |
 | `read path [start] [count]` | Get-Content slice from line 1 by default, up to 40 lines by default |
+| `raw path` | Read a whole UTF-8 file directly, skipping its BOM and preserving line endings. Use a single call for exact output. |
 | `tail path [count]` | Get-Content -Tail, default 20 lines |
 | `match path phrase` | Select-String literal search with line numbers, first 100 matches |
 | `status`, `log [count]` | git status --short --branch and git log --oneline, default 10 commits |

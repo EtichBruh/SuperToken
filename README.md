@@ -93,6 +93,10 @@ If the tools are missing, reopen the desktop app. The client starts the server. 
 
 SuperToken handles explicit requests only. It cannot intercept unrelated tool calls or rewrite an assistant's final message. MCP wraps each request in a single string field called `line`. The examples below show its value.
 
+### Read a file for editing
+
+Use `raw engine` in this checkout or `raw src/lib.rs` to read the entire UTF-8 file in Rust. It skips an initial UTF-8 BOM and preserves spaces, line endings and the presence or absence of a final newline. The CLI writes the text directly. MCP rejects raw reads larger than 64 KiB so a partial file cannot be mistaken for the original. Use `read engine 1 40` for line ranges. Use a single raw call when exact whitespace matters because batches add labels and separators.
+
 ### Define and run in one call
 
 ```text

@@ -54,6 +54,11 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "pwsh",
+        "raw",
+        "path                 full UTF-8 text, original line endings",
+    ),
+    (
+        "pwsh",
         "read",
         "path [start] [count] lines, one-based, default 40",
     ),

@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 pub enum Plan {
     Info(String),
     Snippet(String),
+    Raw(String),
     Git(Vec<String>),
     Pwsh {
         script: &'static str,
@@ -22,6 +23,10 @@ impl Plan {
         Some(match self {
             Info(_) => return None,
             Snippet(text) => text.len(),
+            Raw(path) => {
+                format!("[Console]::Write([IO.File]::ReadAllText((Resolve-Path '{path}').Path))")
+                    .len()
+            }
             Git(args) => {
                 3 + args
                     .iter()
@@ -52,6 +57,7 @@ impl Plan {
     pub fn preview(&self) -> String {
         match self {
             Info(value) | Snippet(value) => value.clone(),
+            Raw(path) => format!("raw {path:?}"),
             Git(args) => format!("git {args:?}"),
             Pwsh {
                 script,
@@ -216,6 +222,7 @@ pub(crate) fn operation(session: &Session, verb: &str, args: &[&str]) -> Result<
             String::new(),
             0,
         )),
+        "raw" if args.len() == 1 => Ok(Raw(target(args[0])?)),
         "read" if (1..=3).contains(&args.len()) => Ok(pwsh(
             READ,
             target(args[0])?,
@@ -241,6 +248,21 @@ pub struct Output {
 
 pub fn run(root: &Path, plan: Plan) -> Result<Output> {
     let mut child = match plan {
+        Raw(path) => {
+            let full = checked_file(root, &path)?;
+            if !full.is_file() {
+                return Err("expected a regular file".into());
+            }
+            let mut stdout = std::fs::read_to_string(full).map_err(|e| format!("{path}: {e}"))?;
+            if stdout.starts_with('\u{feff}') {
+                stdout.drain(..3);
+            }
+            return Ok(Output {
+                stdout,
+                stderr: String::new(),
+                code: 0,
+            });
+        }
         Info(mut value) => {
             if !value.ends_with('\n') {
                 value.push('\n');

@@ -204,6 +204,30 @@ hello = "Hello {{name}}"
 }
 
 #[test]
+fn raw_keeps_whitespace_and_checks_workspace() {
+    let repo = fixture();
+    let dir = repo.path();
+    let file = dir.join("World Map.cs");
+    for text in ["", "  α\r\n\tβ  \n\n", "no newline", "🌿\n"] {
+        fs::write(&file, text).unwrap();
+        let out = cli(dir, &["raw", "world"]);
+        assert!(out.status.success());
+        assert_eq!(out.stdout, text.as_bytes());
+    }
+    fs::write(&file, "\u{feff}hello").unwrap();
+    assert_eq!(ok(cli(dir, &["raw", "World Map.cs"])), "hello");
+    let large = "🌿".repeat(17000);
+    fs::write(&file, &large).unwrap();
+    assert_eq!(ok(cli(dir, &["raw", "world"])), large);
+    let mut session = Session::open_with_dictionary(dir, None).unwrap();
+    assert!(session.line("raw world").unwrap_err().contains("64 KiB"));
+    fs::write(&file, [0xff, 0xff]).unwrap();
+    for path in ["world", "../outside.txt", ".", "missing.rs"] {
+        assert!(!cli(dir, &["raw", path]).status.success());
+    }
+}
+
+#[test]
 fn session_estimates_and_opt_in_suggestions() {
     let root = fixture();
     let dir = root.path();

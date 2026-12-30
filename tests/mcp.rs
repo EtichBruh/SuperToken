@@ -136,6 +136,22 @@ fn stdio_client_can_discover_and_reuse_words() {
     );
     call("read sample\nstatus", true);
     call("session paths sample some source.txt", false);
+    assert_eq!(call("raw sample", false), "alpha\nbeta");
+    let mixed = call(
+        "batch\nraw sample\nexpand A  @query\nstruct Demo\nsample",
+        false,
+    );
+    for part in [
+        "alpha\nbeta",
+        "A  alpha",
+        "pub struct Demo",
+        "some source.txt",
+    ] {
+        assert!(mixed.contains(part), "{mixed}");
+    }
+    call("leave pwsh", false);
+    call("raw sample", true);
+    call("use pwsh", false);
     assert_eq!(call("bind top read sample -- 1 1", false), "alpha");
     assert_eq!(call("top 2 1", false), "beta");
     call("bind top read sample", true);
