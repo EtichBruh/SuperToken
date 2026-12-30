@@ -3,3 +3,4 @@
 /st
 /.supertoken.local.toml
 /codex/plugins/supertoken-hooks/bin/
+/claude/plugins/supertoken-hooks/bin/

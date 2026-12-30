@@ -7,9 +7,11 @@ try {
     if ($LASTEXITCODE) {throw 'Build failed'}
     & .\build.ps1 -Test -PluginOnly -Offline:$Offline
     if ($LASTEXITCODE) {throw 'MCP-free build failed'}
-    $bin = 'codex/plugins/supertoken-hooks/bin'
-    New-Item -ItemType Directory -Force -Path $bin | Out-Null
-    Copy-Item -LiteralPath target/release/st.exe -Destination $bin -Force
+    foreach ($hostName in 'codex','claude') {
+        $bin = "$hostName/plugins/supertoken-hooks/bin"
+        New-Item -ItemType Directory -Force -Path $bin | Out-Null
+        Copy-Item -LiteralPath target/release/st.exe -Destination $bin -Force
+    }
     # Check the shipped launcher under the same shell as Codex Desktop.
     $previousRoot = $env:PLUGIN_ROOT
     try {
@@ -26,11 +28,22 @@ try {
             throw 'PowerShell hook launch failed'
         }
     } finally { $env:PLUGIN_ROOT = $previousRoot }
-    Write-Output "Local marketplace: $PSScriptRoot\codex"
-    $archive = Join-Path $PSScriptRoot 'target/SuperToken-hooks-windows-x64.zip'
-    $tempFile = "$archive.$([guid]::NewGuid().ToString('N'))"
-    # Include the .agents and .codex-plugin directories in the archive.
-    [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $PSScriptRoot 'codex'), $tempFile)
-    [IO.File]::Move($tempFile, $archive, $true)
-    Write-Output "Marketplace archive: $archive"
+    # Claude Code starts the executable directly, without a shell.
+    $reply = '{"hook_event_name":"SessionStart"}' | & ./claude/plugins/supertoken-hooks/bin/st.exe hook claude
+    if ($LASTEXITCODE -ne 0 -or ($reply | ConvertFrom-Json).hookSpecificOutput.hookEventName -ne 'SessionStart') {
+        throw 'Claude Code hook launch failed'
+    }
+    $archives = [ordered]@{
+        codex = 'SuperToken-hooks-windows-x64.zip'
+        claude = 'SuperToken-claude-hooks-windows-x64.zip'
+    }
+    foreach ($hostName in $archives.Keys) {
+        Write-Output "Local marketplace: $PSScriptRoot\$hostName"
+        $archive = Join-Path $PSScriptRoot "target/$($archives[$hostName])"
+        $tempFile = "$archive.$([guid]::NewGuid().ToString('N'))"
+        # Include the dot-prefixed manifest directories in the archive.
+        [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $PSScriptRoot $hostName), $tempFile)
+        [IO.File]::Move($tempFile, $archive, $true)
+        Write-Output "Marketplace archive: $archive"
+    }
 } finally { Pop-Location }

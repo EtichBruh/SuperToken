@@ -22,6 +22,18 @@ fn send(root: &Path, event: &str, tool: &str, command: &str) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+// Codex uses PowerShell 7. Fall back to 5.1 on Windows machines without it.
+fn powershell() -> &'static str {
+    let probe = Command::new("pwsh")
+        .args(["-NoProfile", "-Command", "exit"])
+        .output();
+    if cfg!(windows) && probe.is_err() {
+        "powershell"
+    } else {
+        "pwsh"
+    }
+}
+
 #[test]
 fn shell_expands_through_bundled_cli_and_keeps_data_literal() {
     let fixture = tempdir().unwrap();
@@ -41,7 +53,7 @@ fn shell_expands_through_bundled_cli_and_keeps_data_literal() {
         let command = hook["updatedInput"]["command"].as_str().unwrap();
         assert!(!command.contains("SHOULD_NOT_RUN"));
         assert_eq!(send(root, "PreToolUse", "Bash", command), json!({}));
-        let result = Command::new("pwsh")
+        let result = Command::new(powershell())
             .current_dir(root)
             .env("SUPERTOKEN_DICTIONARY", "")
             .env("SUPERTOKEN_SESSION_DIR", root)
@@ -259,7 +271,7 @@ fn session_templates_and_shell_escapes_are_literal() {
         let cmd = hook["hookSpecificOutput"]["updatedInput"]["command"]
             .as_str()
             .unwrap();
-        let out = Command::new("pwsh")
+        let out = Command::new(powershell())
             .current_dir(root)
             .env("SUPERTOKEN_SESSION_DIR", root)
             .env("SUPERTOKEN_DICTIONARY", "")

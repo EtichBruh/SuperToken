@@ -1,0 +1,15 @@
+{
+  "name": "supertoken-local",
+  "description": "SuperToken plugin for Claude Code, built locally or from a release ZIP.",
+  "owner": {
+    "name": "SuperToken"
+  },
+  "plugins": [
+    {
+      "name": "supertoken-hooks",
+      "source": "./plugins/supertoken-hooks",
+      "description": "Local @st commands, session clipboard and template expansion in edits. No MCP required.",
+      "category": "productivity"
+    }
+  ]
+}

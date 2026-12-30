@@ -383,11 +383,28 @@ pub fn run(root: &Path, plan: Plan) -> Result<Output> {
         }
     };
     let name = child.get_program().to_string_lossy().into_owned();
-    let out = child
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("{name}: {e}"))?;
+    let mut result = child.current_dir(root).stdin(Stdio::null()).output();
+    // PowerShell 7 is optional on Windows. The fixed scripts also run in 5.1.
+    if cfg!(windows)
+        && name == "pwsh"
+        && matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        let mut old = Command::new("powershell");
+        for arg in child.get_args() {
+            let utf8 = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);";
+            match arg.to_str() {
+                Some(script) if script.starts_with('$') => old.arg(format!("{utf8} {script}")),
+                _ => old.arg(arg),
+            };
+        }
+        for (key, value) in child.get_envs() {
+            if let Some(value) = value {
+                old.env(key, value);
+            }
+        }
+        result = old.current_dir(root).stdin(Stdio::null()).output();
+    }
+    let out = result.map_err(|e| format!("{name}: {e}"))?;
     Ok(Output {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),

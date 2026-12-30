@@ -11,14 +11,22 @@ use supertoken::{Result, Session};
 fn cli() -> Result<i32> {
     let argv: Vec<_> = std::env::args().skip(1).collect();
     if argv == ["hook"] {
-        return hook::stdio();
+        return hook::stdio(hook::Host::Codex);
+    }
+    if argv == ["hook", "claude"] {
+        return hook::stdio(hook::Host::Claude);
     }
     let words: Vec<_> = argv.iter().map(String::as_str).collect();
-    if let ["plugin", sid, line] = words.as_slice() {
+    if let [mode @ ("plugin" | "plugin-encoded"), sid, line] = words.as_slice() {
+        let line = if *mode == "plugin" {
+            line.to_string()
+        } else {
+            hook::decode(line)
+        };
         let out = Session::plugin_line(
             &std::env::current_dir().map_err(|e| e.to_string())?,
             sid,
-            line,
+            &line,
         )?;
         io::stdout()
             .write_all(out.as_bytes())

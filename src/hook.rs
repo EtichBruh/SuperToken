@@ -1,13 +1,22 @@
-//! Windows Codex plugin. A hook emits a decision, never executes a tool.
+//! Codex and Claude Code plugins. A hook emits a decision, never executes a tool.
 use serde_json::{Value, json};
 use std::io::{Read, Seek, Write};
 use std::path::Path;
 use supertoken::{Plan, Result, Session};
 
 const INTRO: &str = "SuperToken: shell @st WORD ARGS or @st batch WORD WORD. Patch addition +@st TEMPLATE NAME. Escape @@st.";
+const CLAUDE_INTRO: &str = "SuperToken: start a Bash or PowerShell command with @st WORD ARGS or @st batch WORD WORD. In Write content or Edit new_string a whole line @st TEMPLATE NAME expands. Escape @@st.";
 const MAX_PATCH: usize = 1024 * 1024;
 
-pub fn stdio() -> Result<i32> {
+/// Both hosts name a shell tool "Bash". Codex on Windows runs it in PowerShell while
+/// Claude Code runs a real Bash, so the launcher states the host explicitly.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Host {
+    Codex,
+    Claude,
+}
+
+pub fn stdio(host: Host) -> Result<i32> {
     let mut bytes = vec![];
     std::io::stdin()
         .take(8 * 1024 * 1024 + 1)
@@ -18,8 +27,15 @@ pub fn stdio() -> Result<i32> {
     }
     let event: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let data = std::env::var_os("PLUGIN_DATA").map(std::path::PathBuf::from);
-    let response = handle(&event, &exe, data.as_deref());
+    let key = match host {
+        Host::Codex => "PLUGIN_DATA",
+        Host::Claude => "CLAUDE_PLUGIN_DATA",
+    };
+    let data = std::env::var_os(key).map(std::path::PathBuf::from);
+    let response = match host {
+        Host::Codex => handle(&event, &exe, data.as_deref()),
+        Host::Claude => handle_claude(&event, &exe, data.as_deref()),
+    };
     println!("{response}");
     Ok(0)
 }
@@ -72,9 +88,161 @@ fn handle(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
     match rewrite() {
         Ok(command) => json!({"hookSpecificOutput":{"hookEventName":event,
             "permissionDecision":"allow","updatedInput":{"command":command}}}),
-        Err(reason) => json!({"hookSpecificOutput":{"hookEventName":event,
-            "permissionDecision":"deny","permissionDecisionReason":format!("SuperToken: {reason}")}}),
+        Err(reason) => deny(event, &reason),
     }
+}
+
+fn deny(event: &str, reason: &str) -> Value {
+    json!({"hookSpecificOutput":{"hookEventName":event,
+        "permissionDecision":"deny","permissionDecisionReason":format!("SuperToken: {reason}")}})
+}
+
+fn handle_claude(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
+    let event = input["hook_event_name"].as_str().unwrap_or("");
+    if event == "SessionStart" {
+        return context(event, CLAUDE_INTRO);
+    }
+    if event != "PreToolUse" {
+        return json!({});
+    }
+    let tool = input["tool_name"].as_str().unwrap_or("");
+    let field = match tool {
+        "Bash" | "PowerShell" => "command",
+        "Write" => "content",
+        "Edit" => "new_string",
+        _ => return json!({}),
+    };
+    let text = input["tool_input"][field].as_str().unwrap_or("");
+    let sid = input["session_id"].as_str();
+    let rewritten = if field == "command" {
+        let line = text.trim_start_matches([' ', '\t']);
+        if line.starts_with("@@st ") {
+            claude_literal(tool, &line[1..]).map(|command| (command, "allow"))
+        } else if let Some(request) = line.strip_prefix("@st ") {
+            sid.ok_or("missing session id".into())
+                .and_then(|id| claude_shell(tool, request, id, exe))
+                .map(|command| (command, decision(request)))
+        } else {
+            if let (Some(dir), Some(id)) = (data, sid)
+                && let Some(suggestion) = observe(text, dir, id)
+            {
+                return context(event, &suggestion);
+            }
+            return json!({});
+        }
+    } else {
+        // Lines already in the replaced text are context, like unchanged patch lines.
+        let old = input["tool_input"]["old_string"].as_str().unwrap_or("");
+        let keep: Vec<_> = old.lines().filter(|l| directive(l).is_some()).collect();
+        if !text
+            .lines()
+            .any(|l| directive(l).is_some() && !keep.contains(&l))
+        {
+            return json!({});
+        }
+        input["cwd"]
+            .as_str()
+            .map(Path::new)
+            .filter(|cwd| cwd.is_absolute())
+            .ok_or("expected an absolute workspace".into())
+            .and_then(|cwd| Session::patch_session(cwd, sid))
+            .and_then(|session| template_lines(&session, text, &keep))
+            .map(|body| (body, "ask"))
+            .map_err(|e| format!("{e}. Write @@st for a literal @st line"))
+    };
+    match rewritten {
+        Ok((value, decision)) => {
+            // Claude Code replaces the whole input, so keep timeout, file_path and the rest.
+            let mut updated = input["tool_input"].clone();
+            updated[field] = value.into();
+            let mut out = json!({"hookEventName":event,"permissionDecision":decision,
+                "updatedInput":updated});
+            if decision == "ask" {
+                out["permissionDecisionReason"] = if field == "command" {
+                    "SuperToken: this request saves to a dictionary file"
+                } else {
+                    "SuperToken: review the expanded template"
+                }
+                .into();
+            }
+            json!({"hookSpecificOutput":out})
+        }
+        Err(reason) => deny(event, &reason),
+    }
+}
+
+// Allow skips the permission prompt. Requests that write a dictionary file must ask.
+fn decision(request: &str) -> &'static str {
+    let mut words = request.split_whitespace();
+    let saves = |word| matches!(word, Some("project" | "global"));
+    let first = words.next();
+    if saves(first) || (first == Some("bind") && saves(words.next())) {
+        "ask"
+    } else {
+        "allow"
+    }
+}
+
+fn claude_literal(tool: &str, text: &str) -> Result<String> {
+    if tool == "PowerShell" {
+        return quote(text);
+    }
+    Ok(format!("printf '%s\\n' {}", bash_quote(text)?))
+}
+
+fn claude_shell(tool: &str, request: &str, sid: &str, exe: &Path) -> Result<String> {
+    let request = check(request, sid)?;
+    let path = exe.to_str().ok_or("invalid executable path")?;
+    if tool == "PowerShell" {
+        // Windows PowerShell 5.1 drops double quotes from native arguments.
+        if request.contains('"') || request.ends_with('\\') {
+            let encoded = request
+                .replace('%', "%25")
+                .replace('"', "%22")
+                .replace('\\', "%5C");
+            return Ok(format!(
+                "& {} 'plugin-encoded' '{sid}' {}",
+                quote(path)?,
+                quote(&encoded)?
+            ));
+        }
+        return Ok(format!(
+            "& {} 'plugin' '{sid}' {}",
+            quote(path)?,
+            quote(request)?
+        ));
+    }
+    // Git Bash would otherwise rewrite /unix/paths inside arguments to Windows paths.
+    let prefix = if cfg!(windows) {
+        "MSYS2_ARG_CONV_EXCL='*' "
+    } else {
+        ""
+    };
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into()
+    };
+    Ok(format!(
+        "{prefix}{} plugin '{sid}' {}",
+        bash_quote(&path)?,
+        bash_quote(request)?
+    ))
+}
+
+/// Undo the PowerShell 5.1 argument encoding above.
+pub fn decode(value: &str) -> String {
+    value
+        .replace("%22", "\"")
+        .replace("%5C", "\\")
+        .replace("%25", "%")
+}
+
+fn bash_quote(value: &str) -> Result<String> {
+    if value.contains('\0') {
+        return Err("unsupported NUL".into());
+    }
+    Ok(format!("'{}'", value.replace('\'', "'\\''")))
 }
 
 // PowerShell single-quoted arguments are literal. Smart apostrophes also act as
@@ -89,6 +257,17 @@ fn quote(value: &str) -> Result<String> {
 // Only dispatch typed requests. The hook never runs an action or mutates a dictionary.
 // The sandboxed CLI checks the vocabulary and arguments once at execution time.
 fn shell(request: &str, sid: &str, exe: &Path) -> Result<String> {
+    let request = check(request, sid)?;
+    let path = exe.to_str().ok_or("invalid executable path")?;
+    Ok(format!(
+        "& {} 'plugin' '{}' {}",
+        quote(path)?,
+        sid,
+        quote(request)?
+    ))
+}
+
+fn check<'a>(request: &'a str, sid: &str) -> Result<&'a str> {
     if !Session::valid_session(sid) || request.len() > 8192 {
         return Err("invalid session or request exceeds 8192 bytes".into());
     }
@@ -104,21 +283,65 @@ fn shell(request: &str, sid: &str, exe: &Path) -> Result<String> {
     {
         return Err("expected a SuperToken request, not shell syntax".into());
     }
-    let path = exe.to_str().ok_or("invalid executable path")?;
-    Ok(format!(
-        "& {} 'plugin' '{}' {}",
-        quote(path)?,
-        sid,
-        quote(request)?
-    ))
+    Ok(request)
 }
 
 fn marker(line: &str) -> Option<(&str, &str, bool)> {
-    let addition = line.strip_prefix('+')?;
-    let text = addition.trim_start_matches([' ', '\t']);
+    directive(line.strip_prefix('+')?)
+}
+
+fn directive(line: &str) -> Option<(&str, &str, bool)> {
+    let text = line.trim_start_matches([' ', '\t']);
     let escaped = text.starts_with("@@st ");
     let request = text.strip_prefix(if escaped { "@@st " } else { "@st " })?;
-    Some((&addition[..addition.len() - text.len()], request, escaped))
+    Some((&line[..line.len() - text.len()], request, escaped))
+}
+
+fn snippet(session: &Session, request: &str) -> Result<String> {
+    let words: Vec<_> = request.split_whitespace().collect();
+    let Plan::Snippet(value) = session.resolve(&words)? else {
+        return Err("patch markers require a snippet".into());
+    };
+    if value.is_empty() || value.contains('\0') {
+        return Err("invalid or empty snippet".into());
+    }
+    if value.lines().any(|body| body.contains('\r')) {
+        return Err("invalid line ending in snippet".into());
+    }
+    Ok(value)
+}
+
+fn template_lines(session: &Session, input: &str, keep: &[&str]) -> Result<String> {
+    let mut out = String::new();
+    for line in input.split_inclusive('\n') {
+        let bare = line.strip_suffix('\n').unwrap_or(line);
+        let bare = bare.strip_suffix('\r').unwrap_or(bare);
+        match directive(line) {
+            Some((indent, request, false)) if !keep.contains(&bare) => {
+                let end = &line[bare.len()..];
+                let value = snippet(session, request)?;
+                for (i, body) in value.lines().enumerate() {
+                    if i > 0 {
+                        out.push_str(if end.is_empty() { "\n" } else { end });
+                    }
+                    if !body.is_empty() {
+                        out.push_str(indent);
+                    }
+                    out.push_str(body);
+                }
+                // The marker's own line ending, or none at the end of the text.
+                out.push_str(end);
+            }
+            Some((_, _, true)) if !keep.contains(&bare) => {
+                out.push_str(&line.replacen("@@st ", "@st ", 1));
+            }
+            _ => out.push_str(line),
+        }
+        if out.len() > MAX_PATCH {
+            return Err("expanded text exceeds 1 MiB".into());
+        }
+    }
+    Ok(out)
 }
 
 fn patch(session: &Session, input: &str) -> Result<String> {
@@ -132,17 +355,7 @@ fn patch(session: &Session, input: &str) -> Result<String> {
                 out.push_str(&line.replacen("@@st ", "@st ", 1));
                 continue;
             }
-            let words: Vec<_> = request.split_whitespace().collect();
-            let Plan::Snippet(value) = session.resolve(&words)? else {
-                return Err("patch markers require a snippet".into());
-            };
-            if value.is_empty() || value.contains('\0') {
-                return Err("invalid or empty snippet".into());
-            }
-            for body in value.lines() {
-                if body.contains('\r') {
-                    return Err("invalid line ending in snippet".into());
-                }
+            for body in snippet(session, request)?.lines() {
                 // Never let a generated line become a patch directive or context.
                 out.push('+');
                 if !body.is_empty() {

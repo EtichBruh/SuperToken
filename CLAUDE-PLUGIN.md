@@ -1,0 +1,56 @@
+# SuperToken Hooks for Claude Code on Windows
+
+Use `@st` at the start of a Bash or PowerShell command, or on a line of its own in Write and Edit text. The plugin bundles the same Rust executable as the [Codex plugin](CODEX-PLUGIN.md). It runs without a server, network connection or MCP client. Both plugins can be installed on one machine.
+
+## Install or update
+
+1. Extract the **claude-hooks** release ZIP into a stable directory. Alternatively, with Rust and PowerShell 7 at the repository root, run `.\package-plugin.ps1`. The executable isn't committed, so installing straight from the GitHub repository won't work.
+2. Register the folder containing `.claude-plugin` and `plugins`. Substitute the extracted directory for `$PWD/claude` if using the ZIP.
+
+   ```powershell
+   claude plugin marketplace add "$PWD/claude"
+   claude plugin install supertoken-hooks@supertoken-local
+   ```
+
+3. Review the [handler](src/hook.rs) and the [hook commands](claude/plugins/supertoken-hooks/hooks/hooks.json), then start a new session. To try it for one session without installing, run `claude --plugin-dir claude/plugins/supertoken-hooks`.
+4. Ask Claude to run exactly `@st workspace` in its shell.
+5. To uninstall use `claude plugin uninstall supertoken-hooks@supertoken-local`.
+
+The requests, batches and session commands are the same as [in Codex](CODEX-PLUGIN.md#requests-to-try).
+
+## Templates in edits
+
+A whole line `@st TEMPLATE NAME` in Write `content` or Edit `new_string` expands before the file changes. Indentation and line endings are kept.
+
+```text
+@st struct Inventory
+```
+
+- Use `@@st` for a literal line, for example when documenting SuperToken. An unknown template denies the edit.
+- Lines that also appear in Edit `old_string` are treated as context and stay unchanged.
+- NotebookEdit isn't covered. The limit is 1 MiB.
+
+## Permissions
+
+| Call | Decision |
+|---|---|
+| `@st` reads, session words and `@@st` | Allowed without a prompt |
+| `@st project`, `@st global`, `@st bind project` and `@st bind global` | Asks, because they save a dictionary file |
+| Expanded Write or Edit | Asks and shows the expanded text, even if edits are normally accepted automatically |
+| Malformed requests | Denied with the reason |
+| Everything else | Unchanged |
+
+**Read deny rules don't cover `@st`.** Claude Code still applies deny and ask rules to the rewritten command, but it sees `st.exe`, not the file being read. A rule such as `Read(.env)` won't stop `@st raw .env`. To turn off shell requests add the deny rules `Bash(*st.exe*)` and `PowerShell(*st.exe*)`. Reads are limited to the workspace.
+
+Unattended `claude -p` runs can't answer a prompt, so requests that ask are denied there.
+
+## Differences from the Codex plugin
+
+| | Codex | Claude Code |
+|---|---|---|
+| Hook command | `st.exe hook` | `st.exe hook claude`, started without a shell |
+| `Bash` tool syntax | PowerShell | Bash |
+| Template edits | Added lines in `apply_patch` | Whole lines in Write and Edit |
+| Query counters | `PLUGIN_DATA/counts` | `CLAUDE_PLUGIN_DATA/counts` |
+
+Session state uses the same [SQLite store and limits](CODEX-PLUGIN.md#state-and-privacy), keyed by session ID and working directory. It is **unencrypted**, so avoid secrets. The hook runs once for each Bash, PowerShell, Write and Edit call, even when no marker is present.

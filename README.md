@@ -1,6 +1,6 @@
 # SuperToken
 
-**[Install SuperToken Hooks for Codex on Windows](CODEX-PLUGIN.md)** to use `@st` in shell calls and patches. The plugin includes a session clipboard, suggestions and batches. It runs locally without an MCP server. The standard CLI and optional MCP setup below remain available separately.
+**[Install SuperToken Hooks for Codex on Windows](CODEX-PLUGIN.md)** to use `@st` in shell calls and patches, or **[install it for Claude Code](CLAUDE-PLUGIN.md)** to use `@st` in Bash, PowerShell, Write and Edit. The plugin includes a session clipboard, suggestions and batches. It runs locally without an MCP server. The standard CLI and optional MCP setup below remain available separately.
 
 **[Try the checkout example](examples/typed-ids/)**. Four markers expand into 107 lines of Rust. Run `.\examples\typed-ids\run.ps1` to see the patch and verify that the compiler catches a swapped customer and order. The replay works without a Codex account.
 
@@ -51,7 +51,7 @@ Stay in the extracted folder or source checkout. These examples need no Codex ac
 .\st batch 'find changed' 'list boilerplate'
 ```
 
-You should see a Rust struct, four lines from this README and two labeled results. File operations require `pwsh` on PATH. Git requests require Git and a repository at the workspace root.
+You should see a Rust struct, four lines from this README and two labeled results. Directory listings and unusual encodings use `pwsh`, or Windows PowerShell if it is absent. Git requests require Git and a repository at the workspace root.
 
 ### 3. Use your own project
 
@@ -70,7 +70,7 @@ The second command prints up to five commits and adds `history5` to `.supertoken
 
 ### 4. Optional MCP server for other clients or inline display
 
-For Codex on Windows, [use the plugin](CODEX-PLUGIN.md) and skip this section unless you need the MCP display widget.
+For [Codex](CODEX-PLUGIN.md) or [Claude Code](CLAUDE-PLUGIN.md) on Windows, use the plugin and skip this section unless you need the MCP display widget.
 
 With the Codex CLI installed, run these commands from the same folder as `st.exe`. This first-time setup copies the executable to a stable location and [registers a local MCP server](https://developers.openai.com/codex/mcp/).
 
@@ -97,7 +97,7 @@ If the tools are missing, reopen the desktop app. The client starts the server. 
 3. **Run locally.** Git receives arguments directly. Rust handles common UTF-8 reads and ASCII searches. PowerShell receives values separately from fixed fallback scripts. Snippets render as text. Arbitrary shell commands stored in the dictionary remain literal text.
 4. **Return the result.** A query reads current data each time. Use `capture` to save a snapshot in a plugin or MCP session.
 
-SuperToken expands explicit requests once. In a Codex shell call, prefix the examples below with `@st `. In MCP, send the same request as the `line` field. Neither adapter rewrites the assistant's final message.
+SuperToken expands explicit requests once. In a Codex or Claude Code shell call, prefix the examples below with `@st `. In MCP, send the same request as the `line` field. Neither adapter rewrites the assistant's final message.
 
 ### Read a file for editing
 
