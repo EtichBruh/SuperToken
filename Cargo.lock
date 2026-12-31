@@ -672,6 +672,7 @@ version = "0.5.0"
 dependencies = [
  "rmcp",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

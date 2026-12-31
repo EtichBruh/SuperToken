@@ -77,7 +77,7 @@ fn learns_varying_ranges_then_binds_and_reuses_without_replaying() {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::copy(root.join("Met.txt"), &target).unwrap();
         for start in 1..=4 {
-            let cmd = if host == "Bash" {
+            let cmd = if host == "Bash" || (host == "Codex" && !cfg!(windows)) {
                 format!("sed -n '{start},{}p' {file}", start + 1)
             } else {
                 format!(
@@ -102,14 +102,28 @@ fn learns_varying_ranges_then_binds_and_reuses_without_replaying() {
     }
 }
 
+// Exercise the PowerShell parser through Claude Code on Bash-based Codex hosts.
+fn powershell_event(root: &Path, id: &str, cmd: &str) -> Option<String> {
+    let host = if cfg!(windows) { "Codex" } else { "PowerShell" };
+    observe(root, host, id, cmd)
+}
+
+fn powershell_request(root: &Path, id: &str, request: &str) -> String {
+    if cfg!(windows) {
+        ask(root, id, request)
+    } else {
+        ask(root, &format!("claude_{id}"), request)
+    }
+}
+
 #[test]
 fn learns_met_example_respects_threshold_off_clear_and_workspace() {
     let d = tempdir().unwrap();
     let a = workspace(d.path(), "a");
     let b = workspace(d.path(), "b");
     let cmd = "Get-Content Met.txt | Select-Object -Skip 38 -First 29";
-    let see = |root: &Path| observe(root, "Codex", "s_1", cmd);
-    ask(&a, "s_1", "suggest 2");
+    let see = |root: &Path| powershell_event(root, "s_1", cmd);
+    powershell_request(&a, "s_1", "suggest 2");
     assert_eq!(see(&a), None);
     assert_eq!(see(&b), None);
     assert_eq!(
@@ -118,15 +132,15 @@ fn learns_met_example_respects_threshold_off_clear_and_workspace() {
     );
     assert_eq!(see(&a), None);
     assert_eq!(see(&b), None);
-    ask(&a, "s_1", "suggest off");
+    powershell_request(&a, "s_1", "suggest off");
     for _ in 0..4 {
         assert_eq!(see(&a), None);
     }
     assert!(see(&b).is_some());
-    ask(&a, "s_1", "suggest 2");
+    powershell_request(&a, "s_1", "suggest 2");
     assert_eq!(see(&a), None);
     assert!(see(&a).is_some());
-    ask(&a, "s_1", "session clear");
+    powershell_request(&a, "s_1", "session clear");
     assert_eq!(see(&a), None);
     assert_eq!(see(&a), None);
     assert!(see(&a).is_some());
@@ -142,9 +156,8 @@ fn points_to_available_binding_and_avoids_name_collisions() {
     )
     .unwrap();
     let see = || {
-        observe(
+        powershell_event(
             &root,
-            "Codex",
             "chat",
             "Get-Content .\\Met.txt | Select-Object -Skip 1 -First 2",
         )
@@ -153,7 +166,7 @@ fn points_to_available_binding_and_avoids_name_collisions() {
         assert!(see().is_none());
     }
     assert_eq!(see().unwrap(), "Shortcut: @st met 2 2");
-    ask(&root, "chat", "session clear");
+    powershell_request(&root, "chat", "session clear");
     std::fs::write(
         root.join(".supertoken.toml"),
         "[text]\nmet='do not replace'\n",
@@ -165,15 +178,15 @@ fn points_to_available_binding_and_avoids_name_collisions() {
     let tip = see().unwrap();
     let bind = tip.split_once("@st ").unwrap().1;
     assert!(bind.starts_with("bind metr "));
-    assert_eq!(ask(&root, "chat", bind), "two\nthree\n");
-    assert_eq!(ask(&root, "chat", "met"), "do not replace");
+    assert_eq!(powershell_request(&root, "chat", bind), "two\nthree\n");
+    assert_eq!(powershell_request(&root, "chat", "met"), "do not replace");
 }
 
 #[test]
 fn unsupported_shell_input_is_ignored_and_passive_data_is_bounded() {
     let d = tempdir().unwrap();
     let root = workspace(d.path(), "repo");
-    let see = |cmd: &str| observe(&root, "Codex", "privacy", cmd);
+    let see = |cmd: &str| powershell_event(&root, "privacy", cmd);
     for cmd in [
         "Get-Content ../Met.txt",
         "Get-Content .env -Raw",
@@ -233,7 +246,7 @@ fn unsupported_shell_input_is_ignored_and_passive_data_is_bounded() {
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert_eq!(see("Get-Content Met.txt -Tail 3"), None);
     db.execute_batch("ROLLBACK").unwrap();
-    ask(&root, "privacy", "suggest off");
+    powershell_request(&root, "privacy", "suggest off");
     assert_eq!(size(), 0);
 }
 
@@ -241,14 +254,13 @@ fn unsupported_shell_input_is_ignored_and_passive_data_is_bounded() {
 fn concurrent_passive_events_announce_once() {
     let d = tempdir().unwrap();
     let root = workspace(d.path(), "work");
-    ask(&root, "concurrent", "suggest 2");
+    powershell_request(&root, "concurrent", "suggest 2");
     let hits = std::thread::scope(|s| {
         let workers: Vec<_> = (0..8)
             .map(|_| {
                 s.spawn(|| {
-                    observe(
+                    powershell_event(
                         &root,
-                        "Codex",
                         "concurrent",
                         "Get-Content Met.txt | Select-Object -First 2",
                     )
@@ -270,7 +282,7 @@ fn learns_only_the_known_runtime_prefix_without_storing_arguments() {
     let python = "$env:PYTHONUTF8=1; $env:PYTHONIOENCODING='utf-8'; & ~/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe";
     for i in 1..=4 {
         let cmd = format!("{python} private{i}.py");
-        let hint = observe(&root, "Codex", "runtime", &cmd);
+        let hint = powershell_event(&root, "runtime", &cmd);
         if i == 3 {
             assert_eq!(
                 hint.unwrap(),

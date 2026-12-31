@@ -423,6 +423,31 @@ fn pwsh_ranges_and_literal_data() {
     assert!(!cli(dir, &["read", "missing.cs"]).status.success());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_file_queries_stream_utf8_and_include_hidden_names() {
+    let root = fixture();
+    let dir = root.path();
+    let files = dir.join("data");
+    fs::create_dir(&files).unwrap();
+    fs::write(files.join(".hidden"), "").unwrap();
+    let contents = format!("\u{feff}Été\r\n{}\nFin\n", "x".repeat(8 * 1024 * 1024));
+    fs::write(files.join("log"), contents).unwrap();
+    let query = |args: &[&str]| {
+        ok(Command::new(env!("CARGO_BIN_EXE_st"))
+            .current_dir(dir)
+            .env("SUPERTOKEN_DICTIONARY", "")
+            .env("PATH", "")
+            .args(args)
+            .output()
+            .unwrap())
+    };
+    assert_eq!(query(&["files", "./data"]), ".hidden\nlog\n");
+    assert_eq!(query(&["read", "data/log", "1", "1"]), "Été\n");
+    assert_eq!(query(&["match", "data/log", "ÉTÉ"]), "1: Été\n");
+    assert_eq!(query(&["tail", "data/log", "1"]), "Fin\n");
+}
+
 #[test]
 fn git_matches_native_for_twelve_variants_and_live_changes() {
     let root = fixture();

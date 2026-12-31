@@ -22,16 +22,23 @@ fn send(root: &Path, event: &str, tool: &str, command: &str) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-// Codex uses PowerShell 7. Fall back to 5.1 on Windows machines without it.
-fn powershell() -> &'static str {
-    let probe = Command::new("pwsh")
-        .args(["-NoProfile", "-Command", "exit"])
-        .output();
-    if cfg!(windows) && probe.is_err() {
-        "powershell"
+fn codex_shells() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["pwsh", "powershell"]
     } else {
-        "pwsh"
+        &["bash"]
     }
+}
+
+fn shell(program: &str, command: &str) -> Command {
+    let mut cmd = Command::new(program);
+    if program == "bash" {
+        cmd.arg("-c");
+    } else {
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command"]);
+    }
+    cmd.arg(command);
+    cmd
 }
 
 #[test]
@@ -55,11 +62,10 @@ fn shell_expands_through_bundled_cli_and_keeps_data_literal() {
         let command = hook["updatedInput"]["command"].as_str().unwrap();
         assert!(!command.contains("SHOULD_NOT_RUN"));
         assert_eq!(send(root, "PreToolUse", "Bash", command), json!({}));
-        let result = Command::new(powershell())
+        let result = shell(codex_shells()[0], command)
             .current_dir(root)
             .env("SUPERTOKEN_DICTIONARY", "")
             .env("SUPERTOKEN_SESSION_DIR", root)
-            .args(["-NoProfile", "-NonInteractive", "-Command", command])
             .output()
             .unwrap();
         assert!(result.status.success(), "{:?}", result.stderr);
@@ -96,6 +102,7 @@ fn unrelated_calls_pass_and_unsafe_requests_fail() {
         "@st --root elsewhere status",
         "@st hook",
         "@st status\nst log",
+        #[cfg(windows)]
         "@st session text bad x\u{2019};echo danger",
     ] {
         let reply = send(root, "PreToolUse", "Bash", cmd);
@@ -286,11 +293,10 @@ fn session_templates_and_shell_escapes_are_literal() {
         let cmd = hook["hookSpecificOutput"]["updatedInput"]["command"]
             .as_str()
             .unwrap();
-        let out = Command::new(powershell())
+        let out = shell(codex_shells()[0], cmd)
             .current_dir(root)
             .env("SUPERTOKEN_SESSION_DIR", root)
             .env("SUPERTOKEN_DICTIONARY", "")
-            .args(["-NoProfile", "-NonInteractive", "-Command", cmd])
             .output()
             .unwrap();
         assert!(
@@ -342,7 +348,7 @@ fn parallel_session_writers_preserve_words_and_expire_inactive_sessions() {
 }
 
 #[test]
-fn quotes_survive_both_windows_shells_and_patch_counts_are_separate() {
+fn quotes_survive_host_shells_and_patch_counts_are_separate() {
     let dir = tempdir().unwrap();
     let root = dir.path();
     std::fs::write(
@@ -356,21 +362,14 @@ fn quotes_survive_both_windows_shells_and_patch_counts_are_separate() {
         "Bash",
         r#"@st $"echo {myString} ""hi"" {{x}}""#,
     );
-    for program in ["pwsh", "powershell"] {
-        if program == "powershell" && !cfg!(windows) {
-            continue;
-        }
-        let result = Command::new(program)
+    for program in codex_shells() {
+        let command = hook["hookSpecificOutput"]["updatedInput"]["command"]
+            .as_str()
+            .unwrap();
+        let result = shell(program, command)
             .current_dir(root)
             .env("SUPERTOKEN_SESSION_DIR", root)
             .env("SUPERTOKEN_DICTIONARY", "")
-            .args([
-                "-NoProfile",
-                "-Command",
-                hook["hookSpecificOutput"]["updatedInput"]["command"]
-                    .as_str()
-                    .unwrap(),
-            ])
             .output()
             .unwrap();
         assert_eq!(
@@ -619,22 +618,24 @@ fn inline_edits_and_host_commands_use_different_sources() {
     );
     assert_eq!(hook("Bash", "echo '@st{greeting}'"), Value::Null);
     let launcher = hook("Bash", "@st run {codexpy} report.py");
-    assert!(
-        launcher["updatedInput"]["command"]
-            .as_str()
-            .unwrap()
-            .ends_with("/python.exe report.py")
-    );
-    let cmd = hook("Bash", "@st run Write-Output '{greeting}'");
-    let res = Command::new(powershell())
-        .current_dir(root)
-        .args([
-            "-NoProfile",
-            "-Command",
-            cmd["updatedInput"]["command"].as_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
+    if cfg!(windows) {
+        assert!(
+            launcher["updatedInput"]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("/python.exe report.py")
+        );
+    } else {
+        assert_eq!(launcher["permissionDecision"], "deny");
+    }
+    let cmd = hook("Bash", "@st run echo '{greeting}'");
+    let res = shell(
+        codex_shells()[0],
+        cmd["updatedInput"]["command"].as_str().unwrap(),
+    )
+    .current_dir(root)
+    .output()
+    .unwrap();
     assert!(res.status.success());
     assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "hello");
     define("session clear");
@@ -642,4 +643,70 @@ fn inline_edits_and_host_commands_use_different_sources() {
         hook("Bash", "@st run echo {greeting}")["permissionDecision"],
         "deny"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_manifest_runs_bash_with_private_shared_session_storage() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let plugin = root.join("plugin's directory");
+    std::fs::create_dir_all(plugin.join("bin")).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_st"), plugin.join("bin/st")).unwrap();
+    let hooks: Value = serde_json::from_str(include_str!(
+        "../codex/plugins/supertoken-hooks/hooks/hooks.json"
+    ))
+    .unwrap();
+    let bash = |cmd: &str| {
+        let mut c = Command::new("bash");
+        c.arg("-c")
+            .arg(cmd)
+            .current_dir(root)
+            .env("TMPDIR", root)
+            .env_remove("SUPERTOKEN_SESSION_DIR")
+            .env("SUPERTOKEN_DICTIONARY", "")
+            .env("PLUGIN_ROOT", &plugin);
+        c
+    };
+    let event = |name: &str, tool: &str, cmd: &str| {
+        let launcher = hooks["hooks"][name][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        let mut child = bash(launcher)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let payload = json!({"hook_event_name":name, "session_id":"linux", "cwd":root,
+            "tool_name":tool, "tool_input":{"command":cmd}});
+        write!(child.stdin.take().unwrap(), "{payload}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        reply["hookSpecificOutput"].clone()
+    };
+    assert_eq!(
+        event("SessionStart", "", "")["hookEventName"],
+        "SessionStart"
+    );
+    let request = "@st session text label it's here ’ $(touch bad) `touch bad`";
+    let rewrite = event("PreToolUse", "Bash", request);
+    let command = rewrite["updatedInput"]["command"].as_str().unwrap();
+    let result = bash(command).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(!root.join("bad").exists());
+    let patch = "*** Begin Patch\n*** Add File: a\n+@st label\n*** End Patch";
+    assert_eq!(
+        event("PreToolUse", "apply_patch", patch)["updatedInput"]["command"],
+        patch.replace("@st label", "it's here ’ $(touch bad) `touch bad`")
+    );
+    let dir = root.join(format!(
+        "supertoken-{}",
+        rustix::process::geteuid().as_raw()
+    ));
+    assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    std::fs::rename(&dir, root.join("other")).unwrap();
+    symlink(root.join("other"), dir).unwrap();
+    assert!(!bash(command).output().unwrap().status.success());
 }

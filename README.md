@@ -2,7 +2,7 @@
 
 SuperToken gives coding agents reusable words for commands, paths and code. Define a path once in the repository, then use `@st totals` to read the latest test result or `@st inter See [suite](report) on runner.` to write a Markdown link. The Rust plugin expands the request locally.
 
-**[Install for Codex](CODEX-PLUGIN.md)** | **[Install for Claude Code](CLAUDE-PLUGIN.md)** | **[Windows CLI](#quick-start-on-windows)**
+**[Codex on Linux](CODEX-PLUGIN.md#install-or-update-on-linux)** | **[Codex on Windows](CODEX-PLUGIN.md#install-or-update-on-windows)** | **[Install for Claude Code](CLAUDE-PLUGIN.md)** | **[Windows CLI](#quick-start-on-windows)**
 
 **New in 0.5** [Passive learning](#passive-command-learning) recognizes repeated native commands and suggests a shortcut for the next call. [Inline markers](#inline-code-and-shell-commands) work inside edits and explicitly marked shell scripts.
 

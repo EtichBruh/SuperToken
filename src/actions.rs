@@ -63,6 +63,17 @@ impl Plan {
                 path,
                 data,
                 count,
+            } if cfg!(target_os = "linux") => match *script {
+                FILES => format!("files {path:?}"),
+                READ => format!("read {path:?} {data} {count}"),
+                TAIL => format!("tail {path:?} {count}"),
+                _ => format!("match {path:?} {data:?}"),
+            },
+            Pwsh {
+                script,
+                path,
+                data,
+                count,
             } => format!("pwsh path={path:?} data={data:?} count={count}\n{script}"),
         }
     }
@@ -256,8 +267,71 @@ pub struct Output {
     pub code: i32,
 }
 
+// Linux has no cmdlet dependency. Stop after the requested range or matches,
+// and retain only the last requested lines for a tail.
+#[cfg(target_os = "linux")]
+fn linux_query(path: &Path, script: &str, data: &str, count: u32) -> std::io::Result<String> {
+    use std::collections::VecDeque;
+    use std::fmt::Write;
+    use std::io::{BufRead, BufReader};
+
+    let mut out = String::new();
+    if script == FILES {
+        let mut names = if path.is_dir() {
+            std::fs::read_dir(path)?
+                .map(|entry| entry.map(|e| e.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()?
+        } else {
+            vec![path.file_name().unwrap_or_default().to_owned()]
+        };
+        names.sort_unstable();
+        for name in names {
+            writeln!(out, "{}", name.to_string_lossy()).unwrap();
+        }
+        return Ok(out);
+    }
+
+    let count = count as usize;
+    let lines = BufReader::new(std::fs::File::open(path)?)
+        .lines()
+        .enumerate();
+    let mut tail = VecDeque::new();
+    let first = data.parse::<usize>().unwrap_or(1);
+    let needle = data.to_lowercase();
+    let mut emitted = 0;
+    for (i, line) in lines {
+        let mut line = line?;
+        if i == 0 && line.starts_with('\u{feff}') {
+            line.drain(..3);
+        }
+        match script {
+            READ if i + 1 < first => continue,
+            READ => writeln!(out, "{line}").unwrap(),
+            MATCH if !line.to_lowercase().contains(&needle) => continue,
+            MATCH => writeln!(out, "{}: {line}", i + 1).unwrap(),
+            TAIL => {
+                if tail.len() == count {
+                    tail.pop_front();
+                }
+                tail.push_back(line);
+                continue;
+            }
+            _ => return Err(std::io::Error::other("unknown file query")),
+        }
+        emitted += 1;
+        if emitted >= count {
+            break;
+        }
+    }
+    for line in tail {
+        writeln!(out, "{line}").unwrap();
+    }
+    Ok(out)
+}
+
 // Avoid a nested PowerShell process for ordinary source files. Keep the original
 // cmdlets for directory collation, non-UTF-8 encodings and large inputs.
+#[cfg(not(target_os = "linux"))]
 fn native_lines(path: &Path, script: &str, data: &str, count: u32) -> Option<Output> {
     if script == FILES || path.metadata().ok()?.len() > 8 * 1024 * 1024 {
         return None;
@@ -470,16 +544,26 @@ pub fn run(root: &Path, plan: Plan) -> Result<Output> {
             if script != FILES && !full.is_file() {
                 return Err("expected a regular file".into());
             }
-            if let Some(output) = native_lines(&full, script, &data, count) {
-                return Ok(output);
+            #[cfg(target_os = "linux")]
+            return Ok(Output {
+                stdout: linux_query(&full, script, &data, count)
+                    .map_err(|e| format!("{path}: {e}"))?,
+                stderr: String::new(),
+                code: 0,
+            });
+            #[cfg(not(target_os = "linux"))]
+            {
+                if let Some(output) = native_lines(&full, script, &data, count) {
+                    return Ok(output);
+                }
+                let mut cmd = Command::new("pwsh");
+                cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+                    .arg(format!("$ErrorActionPreference='Stop'; {script}"))
+                    .env("ST_PATH", full)
+                    .env("ST_DATA", data)
+                    .env("ST_COUNT", count.to_string());
+                cmd
             }
-            let mut cmd = Command::new("pwsh");
-            cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
-                .arg(format!("$ErrorActionPreference='Stop'; {script}"))
-                .env("ST_PATH", full)
-                .env("ST_DATA", data)
-                .env("ST_COUNT", count.to_string());
-            cmd
         }
     };
     let name = child.get_program().to_string_lossy().into_owned();
@@ -544,8 +628,15 @@ pub fn write_new(root: &Path, filename: &str, plan: Plan) -> Result<()> {
 
 #[test]
 fn hanging_child_is_terminated() {
-    let mut cmd = Command::new("pwsh");
-    cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
+    let mut cmd = if cfg!(windows) {
+        let mut cmd = Command::new("pwsh");
+        cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
+        cmd
+    } else {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("10");
+        cmd
+    };
     let err = child_output(&mut cmd, std::time::Duration::from_millis(100)).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
 }

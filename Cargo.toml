@@ -23,3 +23,6 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 rusqlite = { version = "0.44", features = ["bundled"] }
 
 tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process"] }

@@ -8,8 +8,13 @@ const INTRO: &str = "Shell @st find WORD or @st batch WORD WORD. Run and save: @
 const CLAUDE_INTRO: &str = "Bash/PowerShell @st find WORD or @st batch WORD WORD. Run and save: @st bind NAME VERB ARGS. Write content or Edit new_string: line @st TEMPLATE NAME. Escape @@st.";
 const MAX_PATCH: usize = 1024 * 1024;
 
-/// Both hosts name a shell tool "Bash". Codex on Windows runs it in PowerShell while
-/// Claude Code runs a real Bash, so the launcher states the host explicitly.
+// Codex names its shell tool "Bash" even when it runs PowerShell on Windows.
+const CODEX_SHELL: Shell = if cfg!(windows) {
+    Shell::PowerShell
+} else {
+    Shell::Bash
+};
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Host {
     Codex,
@@ -65,7 +70,7 @@ fn handle(input: &Value, exe: &Path) -> Value {
     let escaped = line.starts_with("@@st ");
     match tool {
         "Bash" if request.is_none() && !escaped => {
-            if let Some(suggestion) = observe(input, sid, Shell::PowerShell, cmd) {
+            if let Some(suggestion) = observe(input, sid, CODEX_SHELL, cmd) {
                 return context(event, &suggestion);
             }
             return json!({});
@@ -80,14 +85,13 @@ fn handle(input: &Value, exe: &Path) -> Value {
     let rewrite = || -> Result<String> {
         if tool == "Bash" {
             if escaped {
-                // A quoted PowerShell expression prints a literal, never a command.
-                return quote(&line[1..]);
+                return shell_literal(CODEX_SHELL, &line[1..]);
             }
             let request = request.unwrap().trim_start_matches([' ', '\t']);
             if let Some(source) = run_body(request) {
-                return expand_command(input, sid, Shell::PowerShell, source);
+                return expand_command(input, sid, CODEX_SHELL, source);
             }
-            return shell(request, sid.ok_or("missing session id")?, exe);
+            return host_shell(CODEX_SHELL, request, sid.ok_or("missing session id")?, exe);
         }
         let cwd = Path::new(input["cwd"].as_str().ok_or("missing workspace")?);
         if !cwd.is_absolute() {
@@ -135,29 +139,24 @@ fn handle_claude(input: &Value, exe: &Path) -> Value {
         .map(|id| format!("claude_{id}"));
     let sid = scoped.as_deref();
     let rewritten = if field == "command" {
+        let shell = if tool == "Bash" {
+            Shell::Bash
+        } else {
+            Shell::PowerShell
+        };
         let line = text.trim_start_matches([' ', '\t']);
         if line.starts_with("@@st ") {
-            claude_literal(tool, &line[1..]).map(|command| (command, "allow"))
+            shell_literal(shell, &line[1..]).map(|command| (command, "allow"))
         } else if let Some(source) = line
             .strip_prefix("@st ")
             .and_then(|s| run_body(s.trim_start()))
         {
-            let shell = if tool == "Bash" {
-                Shell::Bash
-            } else {
-                Shell::PowerShell
-            };
             expand_command(input, sid, shell, source).map(|cmd| (cmd, "ask"))
         } else if let Some(request) = line.strip_prefix("@st ") {
             sid.ok_or("missing session id".into())
-                .and_then(|id| host_shell(tool, request, id, exe))
+                .and_then(|id| host_shell(shell, request, id, exe))
                 .map(|command| (command, decision(request)))
         } else {
-            let shell = if tool == "Bash" {
-                Shell::Bash
-            } else {
-                Shell::PowerShell
-            };
             if let Some(suggestion) = observe(input, sid, shell, text) {
                 return context(event, &suggestion);
             }
@@ -243,17 +242,17 @@ fn decision(request: &str) -> &'static str {
     }
 }
 
-fn claude_literal(tool: &str, text: &str) -> Result<String> {
-    if tool == "PowerShell" {
+fn shell_literal(shell: Shell, text: &str) -> Result<String> {
+    if shell == Shell::PowerShell {
         return quote(text);
     }
     Ok(format!("printf '%s\\n' {}", bash_quote(text)?))
 }
 
-fn host_shell(tool: &str, request: &str, sid: &str, exe: &Path) -> Result<String> {
+fn host_shell(shell: Shell, request: &str, sid: &str, exe: &Path) -> Result<String> {
     let request = check(request, sid)?;
     let path = exe.to_str().ok_or("invalid executable path")?;
-    if tool == "PowerShell" {
+    if shell == Shell::PowerShell {
         // Windows PowerShell 5.1 drops double quotes from native arguments.
         if request.contains('"') || request.ends_with('\\') {
             let encoded = request
@@ -316,10 +315,6 @@ fn quote(value: &str) -> Result<String> {
 
 // Only dispatch typed requests. The hook never runs an action or mutates a dictionary.
 // The sandboxed CLI checks the vocabulary and arguments once at execution time.
-fn shell(request: &str, sid: &str, exe: &Path) -> Result<String> {
-    host_shell("PowerShell", request, sid, exe)
-}
-
 fn check<'a>(request: &'a str, sid: &str) -> Result<&'a str> {
     if !Session::valid_session(sid) || request.len() > 8192 {
         return Err("invalid session or request exceeds 8192 bytes".into());

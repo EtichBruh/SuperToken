@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/bin/st.exe\" hook",
+            "command": "\"$PLUGIN_ROOT/bin/st\" hook",
             "commandWindows": "& \"$env:PLUGIN_ROOT\\bin\\st.exe\" hook",
             "timeout": 5
           }
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/bin/st.exe\" hook",
+            "command": "\"$PLUGIN_ROOT/bin/st\" hook",
             "commandWindows": "& \"$env:PLUGIN_ROOT\\bin\\st.exe\" hook",
             "timeout": 5
           }

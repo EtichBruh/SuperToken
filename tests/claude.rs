@@ -258,19 +258,18 @@ fn duplicate_edit_lines_and_interpolation_preserve_context() {
     assert!(output.starts_with("@st struct Foo\n#[derive"));
     assert!(output.ends_with("label inner {label}\nHello  inner {label}"));
     assert_eq!(output.matches("pub struct Foo").count(), 1);
-    let cmd = pre(root, "PowerShell", json!({"command":"@st stats"}));
-    let out = Command::new("pwsh")
-        .current_dir(root)
-        .env("SUPERTOKEN_SESSION_DIR", root)
-        .env("SUPERTOKEN_DICTIONARY", "")
-        .args([
-            "-NoProfile",
-            "-Command",
-            cmd["updatedInput"]["command"].as_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("4 markers"));
+    for (tool, program, args) in shells() {
+        let cmd = pre(root, tool, json!({"command":"@st stats"}));
+        let out = Command::new(program)
+            .current_dir(root)
+            .env("SUPERTOKEN_SESSION_DIR", root)
+            .env("SUPERTOKEN_DICTIONARY", "")
+            .args(args)
+            .arg(cmd["updatedInput"]["command"].as_str().unwrap())
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("4 markers"));
+    }
     let manifest: Value =
         serde_json::from_str(include_str!("../claude/.claude-plugin/marketplace.json")).unwrap();
     assert!(manifest.get("description").is_none());

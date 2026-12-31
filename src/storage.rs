@@ -6,10 +6,39 @@ use std::path::{Path, PathBuf};
 
 const MAX_STATE: usize = 2 * 1024 * 1024;
 
+// Both the hook and the sandboxed CLI need access. Never put the database or
+// its locks directly in a shared temp directory.
+#[cfg(target_os = "linux")]
+fn linux_session_dir() -> Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let uid = rustix::process::geteuid().as_raw();
+    let dir = std::env::temp_dir().join(format!("supertoken-{uid}"));
+    if !dir.is_absolute() {
+        return Err("expected an absolute temporary directory".into());
+    }
+    if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&dir)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(e.to_string());
+    }
+    let meta = dir.symlink_metadata().map_err(|e| e.to_string())?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(format!(
+            "expected a private session directory: {}",
+            dir.display()
+        ));
+    }
+    Ok(dir)
+}
+
 fn database() -> Result<PathBuf> {
     let dir = match std::env::var_os("SUPERTOKEN_SESSION_DIR") {
         Some(dir) => PathBuf::from(dir),
-        None if cfg!(windows) => std::env::temp_dir(),
+        #[cfg(target_os = "linux")]
+        None => linux_session_dir()?,
+        #[cfg(windows)]
+        None => std::env::temp_dir(),
+        #[cfg(not(any(windows, target_os = "linux")))]
         None => std::env::home_dir().ok_or("missing home directory")?,
     };
     if !dir.is_absolute() {

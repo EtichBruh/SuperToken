@@ -1,8 +1,24 @@
-# SuperToken Hooks for Codex on Windows
+# SuperToken Hooks for Codex on Linux and Windows
 
 Use `@st` at the start of a Codex shell request or a patch addition. The plugin bundles a Rust executable compiled with `--no-default-features`. It runs without a server, network connection or MCP client.
 
-## Install or update
+## Install or update on Linux
+
+Use Bash, Git, a C compiler, Rust 1.91 or later, and the Codex CLI. From the repository root, build and test the plugin, then register the local marketplace and install the plugin.
+
+```bash
+./build-plugin.sh
+codex plugin marketplace add "$PWD/codex"
+codex plugin add supertoken-hooks@supertoken-local
+```
+
+Keep the checkout in place. To update, rerun the build and the last command. With cached dependencies, use `CARGO_NET_OFFLINE=true ./build-plugin.sh`.
+
+Review the [handler](src/hook.rs) and the two `"$PLUGIN_ROOT/bin/st" hook` commands in **Settings → Hooks** or CLI `/hooks`. Trust the reviewed version if prompted. Start a new session and ask Codex to run `@st workspace`. In a regular terminal, use `./target/release/st preview raw engine` instead. To uninstall, run `codex plugin remove supertoken-hooks@supertoken-local`.
+
+On Linux, Codex shell requests use Bash quoting. The `pwsh` vocabulary group keeps its name for compatibility. Linux uses Rust for directory listings (including dotfiles, sorted by filename) and UTF-8 reads, tails and literal searches. The built-in `{codexpy}` launcher is specific to PowerShell.
+
+## Install or update on Windows
 
 Download the ZIP and its matching checksum. In PowerShell, verify them before extraction.
 
@@ -42,7 +58,7 @@ Use `@st inter echo myString`, `@st fmt echo {myString}` or `@st $"echo {myStrin
 | `@st stats`, `@st stats reset` | Estimate savings for recorded requests or reset the totals |
 | `@st session clear` | Forget the plugin session in this workspace |
 
-### Share one PowerShell launch
+### Share one shell launch
 
 Batch up to 16 independent reads in one shell call. The hook runs once and SuperToken executes the requests in order. Use this form when items take arguments.
 
@@ -88,6 +104,8 @@ Example expansion
 Try the [checkout exercise](examples/typed-ids/) for a complete example.
 
 ### State and privacy
+
+Linux stores session data under `${TMPDIR:-/tmp}/supertoken-<uid>/` in a private directory accessible to the hook and sandboxed CLI. The OS may clear temporary files on restart. The hook and CLI must use the same temporary directory or the same explicit session directory.
 
 The [SQLite store](src/storage.rs) lives at `%TEMP%\supertoken-sessions-v1.sqlite3` on Windows. Set `SUPERTOKEN_SESSION_DIR` to an existing absolute directory for isolation, consistently for the hook and tool. Each session is keyed by Codex session ID and canonical working directory. Work in the same directory for shell requests and patches that share captures. An OS lock protects each session and workspace. Independent sessions can execute Git and PowerShell concurrently. SQLite serializes only short saves. A separate lock protects each dictionary. When the store cannot be created, stateless reads remain available. Existing session restrictions must still be readable. The hook stores proposed edit byte counts separately, without the patch text.
 
