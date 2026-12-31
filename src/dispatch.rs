@@ -194,7 +194,7 @@ impl Session {
             {
                 out.stderr.push_str(&format!("\n[{note}]"));
             }
-            if show && let Some(tip) = self.usage.hint() {
+            if show && let Some(tip) = self.hint() {
                 out.stderr.push_str(&format!("\n[hint: {tip}]"));
             }
         }
@@ -272,7 +272,7 @@ impl Session {
         }
         if persistent
             && stdout.len() + 512 < LIMIT
-            && let Some(tip) = self.usage.hint()
+            && let Some(tip) = self.hint()
         {
             writeln!(stdout, "[hint: {tip}]").unwrap();
         }

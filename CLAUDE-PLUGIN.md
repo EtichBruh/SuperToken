@@ -39,12 +39,15 @@ A whole line `@st TEMPLATE NAME` in Write `content` or Edit `new_string` expands
 - Each occurrence of a marker in Edit `old_string` preserves one matching line in `new_string`. Extra occurrences expand.
 - NotebookEdit isn't covered. The limit is 1 MiB.
 
+Use `@st{word}` inside a new line or `@@st{word}` to keep a literal marker. The [passive learner](README.md#passive-command-learning) suggests `bind` for repeated native reads. For an explicitly requested shell rewrite use [`@st run`](README.md#inline-code-and-shell-commands). Only trusted session text should be used as shell code.
+
 ## Permissions
 
 | Call | Decision |
 |---|---|
 | `@st` reads, session words and `@@st` | Allowed without a prompt |
 | `@st project`, `@st global`, `@st bind project` and `@st bind global` | Asks, because they save a dictionary file |
+| `@st run {word} ...` | Asks with the expanded shell command, preserving the other input fields |
 | Expanded Write or Edit | Asks and shows the expanded text, even if edits are normally accepted automatically |
 | Malformed requests | Denied with the reason |
 | Everything else | Unchanged |
@@ -66,6 +69,6 @@ Templates save the most. In the [typed ID example](examples/typed-ids/), four ma
 | Hook command | `st.exe hook` | `st.exe hook claude`, started without a shell |
 | `Bash` tool syntax | PowerShell | Bash |
 | Template edits | Added lines in `apply_patch` | Whole lines in Write and Edit |
-| Query counters | `PLUGIN_DATA/counts` | `CLAUDE_PLUGIN_DATA/counts` |
+| Passive counters | SQLite, Codex session and workspace | SQLite, separate Claude session and workspace |
 
 Session state uses the same [SQLite store and limits](CODEX-PLUGIN.md#state-and-privacy), keyed by a Claude-prefixed session ID and working directory. Recreate any pre-0.3 Claude session words. Shared dictionary files are unchanged. It is **unencrypted**, so avoid secrets. The hook runs once for each Bash, PowerShell, Write and Edit call, even when no marker is present.

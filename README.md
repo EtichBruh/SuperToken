@@ -4,6 +4,8 @@ SuperToken gives coding agents reusable words for commands, paths and code. Defi
 
 **[Install for Codex](CODEX-PLUGIN.md)** | **[Install for Claude Code](CLAUDE-PLUGIN.md)** | **[Windows CLI](#quick-start-on-windows)**
 
+**New in 0.5** [Passive learning](#passive-command-learning) recognizes repeated native commands and suggests a shortcut for the next call. [Inline markers](#inline-code-and-shell-commands) work inside edits and explicitly marked shell scripts.
+
 ## Estimated output tokens saved
 
 | Example | Literal tokens | With SuperToken | Saved |
@@ -116,7 +118,7 @@ Open a fresh local chat in a project and try this prompt.
 
 > Use SuperToken's st tool to run `workspace`. If the root is correct, send `batch status log` in one call.
 
-If the tools are missing, reopen the desktop app. The client starts the server. Starting `.\st mcp` by hand waits for protocol messages. For automatic usage guidance, copy the [supertoken skill](skills/supertoken/SKILL.md) to `~/.codex/skills/supertoken/SKILL.md`.
+If the tools are missing, reopen the desktop app. The client starts the server. Starting `.\st mcp` by hand waits for protocol messages. The plugins bundle a [shared skill](skills/supertoken-hooks/SKILL.md). If you installed an earlier standalone `supertoken` skill, move its folder outside your skills directory to avoid duplicate guidance.
 
 **Updates** require stopping the old server, replacing the installed executable and reopening the client. Dictionary edits load on the next request. To unregister the server run `codex mcp remove supertoken`.
 
@@ -139,7 +141,7 @@ Use `raw engine` in this checkout or `raw src/lib.rs` to read the entire UTF-8 f
 bind delta changed main -- player
 ```
 
-This runs `changed main player`. Only `changed main` is saved, so `delta world` works with a different path. Without `--` the entire request is saved. The default scope is the current MCP session. To persist, use `bind project delta changed main -- player` or `bind global lastfive log 5`. The CLI requires an explicit persistent scope. Choose a new name. Failed operations don't add an alias.
+This runs `changed main player`. Only `changed main` is saved, so `delta world` works with a different path. Without `--` the entire request is saved. The default scope is the current plugin or MCP session. To persist, use `bind project delta changed main -- player` or `bind global lastfive log 5`. The CLI requires an explicit persistent scope. Choose a new name. Failed operations don't add an alias.
 
 ### Batch independent reads
 
@@ -189,6 +191,21 @@ The second request returns `echo the checkout` as literal text. It never runs th
 - In an added patch line use `+@st fmt // Generated for {myString}`. In Claude Write or Edit omit the patch plus sign. A captured value can go directly into an edit without returning its entire contents to the model.
 - For literal searches `@st match engine "fn resolve"` removes one pair of surrounding quotes. Inner spaces are preserved, including in multiline batches. A single terminal line break on a captured search term is ignored.
 
+### Inline code and shell commands
+
+During an edit, `print("@st{label}")` inserts the current value of `label` directly into the source. Use `@@st{label}` to keep the literal marker. Only new lines in Codex patch additions and Claude Write/Edit are eligible. Use a whole-line marker for multiline snippets. Values are inserted verbatim, so match the quoting rules of your language.
+
+For a trusted shell fragment, send these requests separately to the plugin.
+
+```text
+@st session text label checkout
+@st run python -c "print('{label}')"
+```
+
+The hook returns `python -c "print('checkout')"` as the shell command. Use `@st run {codexpy} report.py` in PowerShell for the Codex desktop runtime with UTF-8 enabled. For repeated .NET tests, define `@st session text tests dotnet test src/Checkout.Tests/Checkout.Tests.csproj`, then use `@st run {tests} --filter Refund`.
+
+**Only `run` requests shell execution.** `fmt` and `inter` still produce text. A `run` slot accepts an explicit `session text` definition from this workspace and chat or the fixed PowerShell `codexpy` prefix. Captures, accepted suggestions and project/global dictionaries cannot provide commands. Only insert trusted code. Substitution does no quoting. Double literal braces, including braces in Python dictionaries and PowerShell blocks. Unmarked commands pass through. Claude asks to review the expanded command. Codex receives the full replacement for normal tool processing. The hook never launches the script itself.
+
 ### Reuse output without sending it twice
 
 Send `capture header read README.md 1 4` to `st`. It returns a short confirmation. Then send `expand Notes — @header` to `display`. The client gets the saved text once and may render an inline view with a copy button. Use `display` only when the user needs the result. If it's already visible, there's no need to echo it again.
@@ -209,9 +226,31 @@ The CLI estimates a single operation. Plugin totals follow the chat and workspac
 | Calls combined | Extra shell round trips avoided by batching. |
 | Proposed edits | Plugin marker bytes versus expanded bytes, including indentation and patch prefixes. Excludes escaped markers and unchanged context. A proposal may still be declined. |
 
-Estimates use four UTF-8 bytes per token with rounding. The fields measure different costs and should not be added together. They exclude transport, startup, model reasoning and retries. They do not measure a provider bill. Use `stats reset` for fresh counters or `session clear` to remove session words and statistics. The plugin also maintains separate Git hint counters.
+Estimates use four UTF-8 bytes per token with rounding. The fields measure different costs and should not be added together. They exclude transport, startup, model reasoning and retries. They do not measure a provider bill. Use `stats reset` for fresh counters or `session clear` to remove session words and statistics. Passive observations and shell rewrites via `run` do not contribute to these totals.
 
-### Learn from repetition
+### Passive command learning
+
+The Codex and Claude `PreToolUse` hooks recognize supported native command shapes, even before an agent uses `@st`. They count attempts, including failed commands. The original command continues unchanged. No second PowerShell launch or `PostToolUse` hook is needed.
+
+For example, after three range reads of `Met.txt` with different offsets, the latest command might be
+
+```powershell
+Get-Content Met.txt | Select-Object -Skip 38 -First 29
+```
+
+The agent receives `Next use: @st bind met read Met.txt -- 39 29`. On the next useful range it can send `@st bind met read Met.txt -- 68 20`. This reads lines 68-87 and saves `met = "read Met.txt"` on success. A later `@st met 88 10` reuses it. The hook prefers a suitable existing alias and avoids occupied names. No alias is created by observation alone.
+
+| Native input | What the hook recognizes |
+|---|---|
+| PowerShell | `Get-Content` ranges, raw reads, tails, simple literal searches and the fixed Codex Python prefix |
+| Bash | `cat`, `head -n`, `tail -n`, `sed -n 'A,Bp'` and selected literal searches |
+| Git in either shell | Repository root, staged checks and statistics, one-line log counts, and comparisons to common base branches |
+
+Only supported standalone commands with simple workspace-relative paths qualify. Search hints use `TERM` in place of the search text. Replace it with the intended literal. SuperToken match results use line numbers and a 100-hit limit. Shell pipelines outside the supported forms, arbitrary programs and unknown launchers are ignored. A brief command or an expensive hint may never qualify.
+
+`@st suggest N` changes the minimum number of sightings in this session (default 3). `@st suggest off` disables and clears both learning systems. `@st session clear` also removes session words and restores the default. Passive counters store up to 64 hashed patterns per host session and workspace in the session database. They expire after a day and do not store raw commands, search terms, paths or script arguments. A tip can show the current file path. Counters are best effort under database contention.
+
+### Learning from SuperToken requests
 
 By default `suggest` lists a prefix after three uses, even if the arguments vary. Automatic hints wait until another equally long run with a four-byte name would recover the estimated cost of the hint and acceptance. Shorter native commands can suppress a candidate entirely. To try the list sooner, send these requests separately in a plugin or MCP session in this checkout.
 
@@ -227,7 +266,7 @@ Look for a list entry like `2x aliases "read engine" → accept 1 NAME`. Use the
 - `suggest N` sets the threshold to an integer of at least two. `suggest` lists candidates. `suggest off` clears the history and stops tracking.
 - Prefixes include a verb and path or Git ref for reads, searches and comparisons. Other multiword built-ins are matched in full. Existing equivalent words are skipped.
 - Repeating the same literal `expand` body of at least 16 bytes without `@` can suggest a text word. Exact snippets stay unchanged. Hints appear on a subsequent Git or PowerShell result, a batch or explicit `suggest`.
-- Tracking holds up to 64 recent candidates of at most 1 KiB each in the session. It cannot observe ordinary chat messages, other tools or shell history. It never writes suggestions to a dictionary on disk.
+- The explicit suggestion list holds up to 64 recent SuperToken candidates of at most 1 KiB each, separate from the passive counters. Neither system reads chat prose or shell history. Only explicit requests can write definitions.
 
 ## Global and project dictionaries
 

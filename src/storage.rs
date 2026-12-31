@@ -1,4 +1,4 @@
-//! Only the CLI writes session contents. Hooks record aggregate proposed edit sizes.
+//! Only the CLI writes vocabulary. Hooks record edit sizes and passive pattern counters.
 use crate::{Result, Session, Vocabulary, usage::Usage};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::collections::BTreeSet;
@@ -23,6 +23,9 @@ fn db_error(err: rusqlite::Error) -> String {
 }
 
 fn connect(path: &Path, write: bool) -> Result<Connection> {
+    connect_timeout(path, write, std::time::Duration::from_secs(3))
+}
+fn connect_timeout(path: &Path, write: bool, timeout: std::time::Duration) -> Result<Connection> {
     let mode = if write {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
     } else {
@@ -30,8 +33,7 @@ fn connect(path: &Path, write: bool) -> Result<Connection> {
     };
     let db = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)
         .map_err(db_error)?;
-    db.busy_timeout(std::time::Duration::from_secs(3))
-        .map_err(db_error)?;
+    db.busy_timeout(timeout).map_err(db_error)?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;")
         .map_err(db_error)?;
     Ok(db)
@@ -56,19 +58,105 @@ pub(crate) fn guard(dir: &Path, key: impl std::hash::Hash) -> Result<std::fs::Fi
 }
 
 fn writable(path: &Path) -> Result<Connection> {
-    let db = connect(path, true)?;
+    setup(connect(path, true)?)
+}
+
+fn setup(db: Connection) -> Result<Connection> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS sessions(
             id TEXT, root TEXT, updated INTEGER, state BLOB, PRIMARY KEY(id,root));
             CREATE TABLE IF NOT EXISTS edits(
             id TEXT, root TEXT, updated INTEGER, markers INTEGER, typed INTEGER, expanded INTEGER,
-            PRIMARY KEY(id,root));",
+            PRIMARY KEY(id,root));
+            CREATE TABLE IF NOT EXISTS passive(
+            scope INTEGER, pattern INTEGER, updated INTEGER, hits INTEGER, shown INTEGER,
+            PRIMARY KEY(scope,pattern));
+            CREATE INDEX IF NOT EXISTS passive_expiry ON passive(updated);",
     )
     .map_err(db_error)?;
     Ok(db)
 }
 
+// No command, file name, argument or result is persisted by the observer.
+// Hash collisions can only merge counters. A hint always uses the current input.
+fn fingerprint(value: impl std::hash::Hash) -> i64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hash = DefaultHasher::new();
+    value.hash(&mut hash);
+    hash.finish() as i64
+}
+
+pub(crate) struct Observation {
+    db: Connection,
+    scope: i64,
+    key: i64,
+    pub hits: usize,
+}
+
+impl Observation {
+    // Generate the proposal outside a write transaction. Only the first
+    // observer to claim this counter emits a hint, even under contention.
+    pub fn claim(self) -> bool {
+        matches!(
+            self.db.execute(
+                "UPDATE passive SET shown=1 WHERE scope=?1 AND pattern=?2 AND shown=0 AND hits>=?3",
+                params![self.scope, self.key, self.hits as i64]
+            ),
+            Ok(1)
+        )
+    }
+}
+
 impl Session {
+    pub(crate) fn count_pattern(
+        &mut self,
+        sid: &str,
+        pattern: &str,
+    ) -> Result<Option<Observation>> {
+        // A hint is optional. Do not queue behind a busy tool for seconds.
+        let mut db = setup(connect_timeout(
+            &database()?,
+            true,
+            std::time::Duration::from_millis(50),
+        )?)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        self.restore(&tx, sid)?;
+        let threshold = self.usage.threshold;
+        if threshold == 0 {
+            return Ok(None);
+        }
+        let scope = fingerprint((sid, self.root.to_str().ok_or("invalid path")?));
+        let key = fingerprint(pattern);
+        tx.execute("DELETE FROM passive WHERE updated<unixepoch()-86400", [])
+            .map_err(db_error)?;
+        let hits: Option<i64> = tx
+            .query_row(
+                "INSERT INTO passive VALUES (?1,?2,unixepoch(),1,0)
+             ON CONFLICT(scope,pattern) DO UPDATE SET hits=hits+1,updated=unixepoch()
+             WHERE shown=0 RETURNING hits",
+                params![scope, key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        if hits == Some(1) {
+            tx.execute("DELETE FROM passive WHERE rowid IN
+                (SELECT rowid FROM passive WHERE scope=?1 ORDER BY updated DESC,rowid DESC LIMIT -1 OFFSET 64)",
+                [scope]).map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)?;
+        Ok(hits
+            .filter(|&n| n as u64 >= threshold)
+            .map(|hits| Observation {
+                db,
+                scope,
+                key,
+                hits: hits as usize,
+            }))
+    }
+
     pub fn valid_session(id: &str) -> bool {
         !id.is_empty()
             && id.len() <= 104
@@ -197,6 +285,11 @@ impl Session {
                 params![sid, key],
             )
             .map_err(db_error)?;
+            tx.execute(
+                "DELETE FROM passive WHERE scope=?1",
+                [fingerprint((sid, key))],
+            )
+            .map_err(db_error)?;
             tx.commit().map_err(db_error)?;
             return Ok("session cleared".into());
         }
@@ -240,9 +333,17 @@ impl Session {
                 .map_err(db_error)?;
             tx.execute_batch(
                 "DELETE FROM sessions WHERE updated<unixepoch()-86400;
-                             DELETE FROM edits WHERE updated<unixepoch()-86400;",
+                             DELETE FROM edits WHERE updated<unixepoch()-86400;
+                             DELETE FROM passive WHERE updated<unixepoch()-86400;",
             )
             .map_err(db_error)?;
+            if line.split_whitespace().eq(["suggest", "off"]) {
+                tx.execute(
+                    "DELETE FROM passive WHERE scope=?1",
+                    [fingerprint((sid, key))],
+                )
+                .map_err(db_error)?;
+            }
             if line.split_whitespace().eq(["stats", "reset"]) {
                 tx.execute(
                     "DELETE FROM edits WHERE id=?1 AND root=?2",

@@ -67,7 +67,7 @@ def main(root, plugin):
                                cwd=root,env=env).decode()
 
     hint = hook("SessionStart")["additionalContext"]
-    assert "@st WORD" in hint, hint
+    assert "@st bind" in hint, hint
     assert not hook("PreToolUse", "Bash", "git status")
     assert not hook("PreToolUse","apply_patch","*** Begin Patch\n*** Add File: a\n+@decorator\n*** End Patch")
     assert not hook("PreToolUse", "Bash", "st --version")

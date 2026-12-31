@@ -4,3 +4,5 @@
 /.supertoken.local.toml
 /codex/plugins/supertoken-hooks/bin/
 /claude/plugins/supertoken-hooks/bin/
+/codex/plugins/supertoken-hooks/skills/supertoken-hooks/SKILL.md
+/claude/plugins/supertoken-hooks/skills/supertoken-hooks/SKILL.md

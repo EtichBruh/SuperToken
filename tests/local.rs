@@ -647,7 +647,11 @@ fn hints_need_enough_reuse_to_cover_setup() {
     let query = format!("read {path} 1 1");
     assert!(!s.line(&query).unwrap().contains("hint"));
     assert!(!s.line(&query).unwrap().contains("hint"));
-    assert!(s.line(&query).unwrap().contains("accept 1 NAME"));
+    let tip = s.line(&query).unwrap();
+    assert!(
+        tip.contains(&format!("bind verylongre read {path} -- 1 1")),
+        "{tip}"
+    );
     assert!(!s.line(&query).unwrap().contains("hint"));
 }
 

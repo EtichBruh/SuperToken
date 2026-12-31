@@ -179,10 +179,7 @@ fn session_guidance_and_fixed_category_suggestions() {
             i == 3
         );
     }
-    assert_eq!(
-        std::fs::read(root.join("data/counts/fixture-indexstat")).unwrap(),
-        [3]
-    );
+    assert!(!root.join("data/counts").exists());
 }
 
 fn plugin(root: &Path, id: &str, line: &str) -> std::result::Result<String, String> {
@@ -568,5 +565,81 @@ fn blocked_dictionary_writer_does_not_hold_sqlite() {
     assert_eq!(
         plugin(&root, "other", "fmt hello {city}").unwrap(),
         "hello Boston"
+    );
+}
+
+#[test]
+fn inline_edits_and_host_commands_use_different_sources() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join(".supertoken.toml"),
+        "[text]\npart='project'\nagain='@st{part}'\n",
+    )
+    .unwrap();
+    let hook = |tool, cmd| send(root, "PreToolUse", tool, cmd)["hookSpecificOutput"].clone();
+    let patch = "*** Begin Patch\n*** Update File: script.py\n@@\n-print('@st{part}')\n+print('@st{part}', '@st{again}', '@@st{part}')\n*** End Patch";
+    let out = hook("apply_patch", patch);
+    assert_eq!(
+        out["updatedInput"]["command"],
+        "*** Begin Patch\n*** Update File: script.py\n@@\n-print('@st{part}')\n+print('project', '@st{part}', '@st{part}')\n*** End Patch"
+    );
+    let define = |request| {
+        let out = Command::new(env!("CARGO_BIN_EXE_st"))
+            .current_dir(root)
+            .env("SUPERTOKEN_DICTIONARY", "")
+            .env("SUPERTOKEN_SESSION_DIR", root)
+            .args(["plugin", "fixture", request])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    define("session text greeting hello");
+    define("capture untrusted part");
+    define("session text nested @st status");
+    for request in [
+        "@st run {part}",
+        "@st run {untrusted}",
+        "@st run {missing}",
+        "@st run {status}",
+        "@st run {nested}",
+        "@st run echo data",
+    ] {
+        assert_eq!(
+            hook("Bash", request)["permissionDecision"],
+            "deny",
+            "{request}"
+        );
+    }
+    let script = "@st run @'\nprint('{{literal}} {greeting}')\n'@ | python -";
+    let output = hook("Bash", script);
+    assert_eq!(
+        output["updatedInput"]["command"],
+        "@'\nprint('{literal} hello')\n'@ | python -"
+    );
+    assert_eq!(hook("Bash", "echo '@st{greeting}'"), Value::Null);
+    let launcher = hook("Bash", "@st run {codexpy} report.py");
+    assert!(
+        launcher["updatedInput"]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("/python.exe report.py")
+    );
+    let cmd = hook("Bash", "@st run Write-Output '{greeting}'");
+    let res = Command::new(powershell())
+        .current_dir(root)
+        .args([
+            "-NoProfile",
+            "-Command",
+            cmd["updatedInput"]["command"].as_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(res.status.success());
+    assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), "hello");
+    define("session clear");
+    assert_eq!(
+        hook("Bash", "@st run echo {greeting}")["permissionDecision"],
+        "deny"
     );
 }

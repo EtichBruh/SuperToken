@@ -1,11 +1,11 @@
 //! Codex and Claude Code plugins. A hook emits a decision, never executes a tool.
 use serde_json::{Value, json};
-use std::io::{Read, Seek, Write};
+use std::io::Read;
 use std::path::Path;
-use supertoken::{Plan, Result, Session};
+use supertoken::{Plan, Result, Session, Shell};
 
-const INTRO: &str = "Shell @st WORD ARGS (batch, inter word, fmt {word}). Patch +@st TEMPLATE NAME. Escape @@st. Prefer shorter literals.";
-const CLAUDE_INTRO: &str = "Bash/PowerShell @st WORD ARGS (batch, inter word, fmt {word}). Write content or Edit new_string: line @st TEMPLATE NAME. Escape @@st. Prefer shorter literals.";
+const INTRO: &str = "Shell @st find WORD or @st batch WORD WORD. Run and save: @st bind NAME VERB ARGS. Patch +@st TEMPLATE NAME. Escape @@st.";
+const CLAUDE_INTRO: &str = "Bash/PowerShell @st find WORD or @st batch WORD WORD. Run and save: @st bind NAME VERB ARGS. Write content or Edit new_string: line @st TEMPLATE NAME. Escape @@st.";
 const MAX_PATCH: usize = 1024 * 1024;
 
 /// Both hosts name a shell tool "Bash". Codex on Windows runs it in PowerShell while
@@ -38,8 +38,8 @@ pub fn stdio(host: Host) -> Result<i32> {
         expire_counts(root);
     }
     let response = match host {
-        Host::Codex => handle(&event, &exe, data.as_deref()),
-        Host::Claude => handle_claude(&event, &exe, data.as_deref()),
+        Host::Codex => handle(&event, &exe),
+        Host::Claude => handle_claude(&event, &exe),
     };
     println!("{response}");
     Ok(0)
@@ -49,7 +49,7 @@ fn context(event: &str, text: &str) -> Value {
     json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":text}})
 }
 
-fn handle(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
+fn handle(input: &Value, exe: &Path) -> Value {
     let event = input["hook_event_name"].as_str().unwrap_or("");
     let tool = input["tool_name"].as_str().unwrap_or("");
     let cmd = input["tool_input"]["command"].as_str().unwrap_or("");
@@ -65,15 +65,16 @@ fn handle(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
     let escaped = line.starts_with("@@st ");
     match tool {
         "Bash" if request.is_none() && !escaped => {
-            if let (Some(dir), Some(id)) = (data, sid)
-                && let Some(suggestion) = observe(cmd, dir, id)
-            {
+            if let Some(suggestion) = observe(input, sid, Shell::PowerShell, cmd) {
                 return context(event, &suggestion);
             }
             return json!({});
         }
         "Bash" => (),
-        "apply_patch" if cmd.lines().any(|line| marker(line).is_some()) => (),
+        "apply_patch"
+            if cmd
+                .lines()
+                .any(|line| line.strip_prefix('+').is_some_and(marked)) => {}
         _ => return json!({}),
     }
     let rewrite = || -> Result<String> {
@@ -82,7 +83,11 @@ fn handle(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
                 // A quoted PowerShell expression prints a literal, never a command.
                 return quote(&line[1..]);
             }
-            return shell(request.unwrap(), sid.ok_or("missing session id")?, exe);
+            let request = request.unwrap().trim_start_matches([' ', '\t']);
+            if let Some(source) = run_body(request) {
+                return expand_command(input, sid, Shell::PowerShell, source);
+            }
+            return shell(request, sid.ok_or("missing session id")?, exe);
         }
         let cwd = Path::new(input["cwd"].as_str().ok_or("missing workspace")?);
         if !cwd.is_absolute() {
@@ -108,7 +113,7 @@ fn deny(event: &str, reason: &str) -> Value {
         "permissionDecision":"deny","permissionDecisionReason":format!("SuperToken: {reason}")}})
 }
 
-fn handle_claude(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
+fn handle_claude(input: &Value, exe: &Path) -> Value {
     let event = input["hook_event_name"].as_str().unwrap_or("");
     if event == "SessionStart" {
         return context(event, CLAUDE_INTRO);
@@ -133,14 +138,27 @@ fn handle_claude(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
         let line = text.trim_start_matches([' ', '\t']);
         if line.starts_with("@@st ") {
             claude_literal(tool, &line[1..]).map(|command| (command, "allow"))
+        } else if let Some(source) = line
+            .strip_prefix("@st ")
+            .and_then(|s| run_body(s.trim_start()))
+        {
+            let shell = if tool == "Bash" {
+                Shell::Bash
+            } else {
+                Shell::PowerShell
+            };
+            expand_command(input, sid, shell, source).map(|cmd| (cmd, "ask"))
         } else if let Some(request) = line.strip_prefix("@st ") {
             sid.ok_or("missing session id".into())
                 .and_then(|id| host_shell(tool, request, id, exe))
                 .map(|command| (command, decision(request)))
         } else {
-            if let (Some(dir), Some(id)) = (data, original)
-                && let Some(suggestion) = observe(text, dir, id)
-            {
+            let shell = if tool == "Bash" {
+                Shell::Bash
+            } else {
+                Shell::PowerShell
+            };
+            if let Some(suggestion) = observe(input, sid, shell, text) {
                 return context(event, &suggestion);
             }
             return json!({});
@@ -149,12 +167,12 @@ fn handle_claude(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
         // Lines already in the replaced text are context, like unchanged patch lines.
         let old = input["tool_input"]["old_string"].as_str().unwrap_or("");
         let mut keep = std::collections::HashMap::<&str, usize>::new();
-        for line in old.lines().filter(|l| directive(l).is_some()) {
+        for line in old.lines().filter(|l| marked(l)) {
             *keep.entry(line).or_default() += 1;
         }
         let mut expand = std::collections::HashSet::new();
         for (i, line) in text.lines().enumerate() {
-            if directive(line).is_none() {
+            if !marked(line) {
                 continue;
             }
             if let Some(count) = keep.get_mut(line)
@@ -193,7 +211,14 @@ fn handle_claude(input: &Value, exe: &Path, data: Option<&Path>) -> Value {
             let mut out = json!({"hookEventName":event,"permissionDecision":decision,
                 "updatedInput":updated});
             if decision == "ask" {
-                out["permissionDecisionReason"] = if field == "command" {
+                out["permissionDecisionReason"] = if field == "command"
+                    && text
+                        .trim_start()
+                        .strip_prefix("@st ")
+                        .is_some_and(|s| run_body(s.trim_start()).is_some())
+                {
+                    "SuperToken: review the expanded shell command"
+                } else if field == "command" {
                     "SuperToken: this request saves to a dictionary file"
                 } else {
                     "SuperToken: review the expanded template"
@@ -317,6 +342,66 @@ fn check<'a>(request: &'a str, sid: &str) -> Result<&'a str> {
     Ok(request)
 }
 
+fn run_body(request: &str) -> Option<&str> {
+    request
+        .strip_prefix("run")?
+        .strip_prefix(char::is_whitespace)
+}
+
+fn expand_command(input: &Value, sid: Option<&str>, shell: Shell, body: &str) -> Result<String> {
+    let id = sid.ok_or("missing session id")?;
+    let cwd = input["cwd"]
+        .as_str()
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .ok_or("expected an absolute workspace")?;
+    if body.len() > MAX_PATCH {
+        return Err("command exceeds 1 MiB".into());
+    }
+    Session::patch_session(cwd, Some(id))?.render_command(body, shell)
+}
+
+fn marked(line: &str) -> bool {
+    directive(line).is_some() || line.contains("@st{")
+}
+
+// Inline edit slots stay on one line. Whole-line markers handle multiline code.
+// Never scan generated content or let it introduce another patch directive.
+fn inline(session: &Session, mut source: &str, counts: &mut [usize; 3]) -> Result<String> {
+    let mut out = String::new();
+    while let Some(at) = source.find("@st{") {
+        let literal = &source[..at];
+        let tail = &source[at + 4..];
+        if let Some(prefix) = literal.strip_suffix('@') {
+            out.push_str(prefix);
+            out.push_str("@st{");
+            source = tail;
+            continue;
+        }
+        let (field, rest) = tail
+            .split_once('}')
+            .ok_or("unclosed @st{word} in edit. Escape with @@st{word}")?;
+        if field.contains('{') {
+            return Err("nested inline slots are not allowed".into());
+        }
+        let value = snippet(session, &format!("fmt {{{field}}}"))?;
+        if value.contains(['\r', '\n']) {
+            return Err("use a whole-line marker for multiline snippets".into());
+        }
+        if out.len() + literal.len() + value.len() > MAX_PATCH {
+            return Err("expanded line exceeds 1 MiB".into());
+        }
+        out.push_str(literal);
+        out.push_str(&value);
+        counts[0] += 1;
+        counts[1] += field.len() + 5;
+        counts[2] += value.len();
+        source = rest;
+    }
+    out.push_str(source);
+    Ok(out)
+}
+
 fn marker(line: &str) -> Option<(&str, &str, bool)> {
     directive(line.strip_prefix('+')?)
 }
@@ -375,6 +460,7 @@ fn template_lines(
             Some((_, _, true)) if expand.contains(&index) => {
                 out.push_str(&line.replacen("@@st ", "@st ", 1));
             }
+            None if expand.contains(&index) => out.push_str(&inline(session, line, counts)?),
             _ => out.push_str(line),
         }
         if out.len() > MAX_PATCH {
@@ -411,17 +497,19 @@ fn patch(session: &Session, input: &str, counts: &mut [usize; 3]) -> Result<Stri
             counts[0] += 1;
             counts[1] += line.len();
             counts[2] += out.len() - before;
+        } else if line.starts_with('+') && line.contains("@st{") {
+            out.push_str(&inline(session, line, counts)?);
         } else {
             out.push_str(line);
         }
-    }
-    if out.len() > MAX_PATCH {
-        return Err("expanded patch exceeds 1 MiB".into());
+        if out.len() > MAX_PATCH {
+            return Err("expanded patch exceeds 1 MiB".into());
+        }
     }
     Ok(out)
 }
 
-// Only prune our own day-old, one-byte counters in the plugin data folder.
+// Clean up day-old legacy counters from releases before 0.5.
 fn expire_counts(dir: &Path) {
     if !dir.is_absolute() {
         return;
@@ -459,47 +547,6 @@ fn expire_counts(dir: &Path) {
     }
 }
 
-// Persist only small counters keyed by fixed categories. Never store commands,
-// arguments, transcript text, paths from a tool call, or tool outputs.
-fn observe(cmd: &str, dir: &Path, session: &str) -> Option<String> {
-    let (key, short) = match cmd.trim() {
-        // Keep only commands saving at least two tokens in both benchmark
-        // encodings. In particular, plain git status has different semantics.
-        "git rev-parse --show-toplevel" => ("root", "inspect root"),
-        "git diff --cached --stat" => ("indexstat", "inspect stat"),
-        "git diff --cached --check" => ("indexcheck", "inspect check"),
-        "git log --oneline -n 5" | "git log --oneline -5" => ("recent", "log 5"),
-        "git diff --stat main...HEAD" => ("mainstat", "stat main"),
-        _ => return None,
-    };
-    if !dir.is_absolute()
-        || session.is_empty()
-        || session.len() > 96
-        || !session
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-    {
-        return None;
-    }
-    let counters = dir.join("counts");
-    std::fs::create_dir_all(&counters).ok()?;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(counters.join(format!("{session}-{key}")))
-        .ok()?;
-    file.lock().ok()?;
-    let mut n = [0];
-    if file.metadata().ok()?.len() > 0 {
-        file.read_exact(&mut n).ok()?;
-    }
-    if n[0] >= 3 {
-        return None;
-    }
-    n[0] += 1;
-    file.rewind().ok()?;
-    file.write_all(&n).ok()?;
-    (n[0] == 3).then(|| format!("Shortcut: @st {short}"))
+fn observe(input: &Value, sid: Option<&str>, shell: Shell, cmd: &str) -> Option<String> {
+    Session::observe(Path::new(input["cwd"].as_str()?), sid?, shell, cmd)
 }

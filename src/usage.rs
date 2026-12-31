@@ -9,6 +9,9 @@ struct Candidate {
     value: String,
     hits: u64,
     announced: bool,
+    // Use range arguments only for this turn's concrete bind example.
+    #[serde(skip)]
+    suffix: String,
 }
 
 impl Candidate {
@@ -52,7 +55,10 @@ pub(crate) struct Usage {
     metrics: Metrics,
     #[serde(skip)]
     batch_bytes: Option<usize>,
-    threshold: u64,
+    pub(crate) threshold: u64,
+    // Captures, imported dictionaries and accepted suggestions cannot supply shell code.
+    #[serde(default)]
+    pub(crate) declared: std::collections::BTreeSet<String>,
     next: u64,
     recent: VecDeque<Candidate>,
 }
@@ -63,6 +69,7 @@ impl Default for Usage {
             metrics: Metrics::default(),
             batch_bytes: None,
             threshold: 3,
+            declared: Default::default(),
             next: 1,
             recent: VecDeque::new(),
         }
@@ -115,7 +122,7 @@ impl Usage {
         self.batch_bytes = Some(0);
     }
 
-    fn track(&mut self, group: &'static str, value: &str) {
+    fn track(&mut self, group: &'static str, value: &str, suffix: String) {
         if self.threshold == 0 || value.len() > 1024 || tokens(value.len()) <= 2 {
             return;
         }
@@ -134,26 +141,51 @@ impl Usage {
                 value: value.into(),
                 hits: 0,
                 announced: false,
+                suffix: String::new(),
             }
         };
+        item.suffix = suffix;
         item.hits = item.hits.saturating_add(1);
         while self.recent.len() >= 64 {
             self.recent.pop_front();
         }
         self.recent.push_back(item);
     }
-
-    pub(crate) fn hint(&mut self) -> Option<String> {
-        let item = self
-            .recent
-            .iter_mut()
-            .find(|v| !v.announced && v.hits >= self.threshold && v.worth_announcing())?;
-        item.announced = true;
-        Some(item.hint())
-    }
 }
 
 impl Session {
+    pub(crate) fn hint(&mut self) -> Option<String> {
+        let item = self
+            .usage
+            .recent
+            .iter_mut()
+            .find(|v| !v.announced && v.hits >= self.usage.threshold && v.worth_announcing())?;
+        item.announced = true;
+        if item.group != "aliases" || !self.active.contains("aliases") {
+            return Some(item.hint());
+        }
+        let prefix = item.value.clone();
+        let suffix = item.suffix.clone();
+        // Keep explicit "suggest" and "accept" available for saved candidates.
+        let (verb, target) = prefix.split_once(' ')?;
+        if !matches!(
+            verb,
+            "read" | "tail" | "raw" | "match" | "changed" | "stat" | "diff" | "work" | "staged"
+        ) || !target
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_./-\\".contains(c))
+            || !suffix
+                .chars()
+                .all(|c| c.is_alphanumeric() || " _./-\\".contains(c))
+        {
+            return Some(item.hint());
+        }
+        let stem = std::path::Path::new(target).file_stem()?.to_str()?;
+        let name = self.available_name(stem, verb)?;
+        let marker = if self.plugin { "@st " } else { "" };
+        Some(format!("Next use: {marker}bind {name} {prefix}{suffix}"))
+    }
+
     pub(crate) fn record(&mut self, words: &[&str], expanded: Option<usize>) {
         let metrics = &mut self.usage.metrics;
         metrics.calls += 1;
@@ -205,7 +237,15 @@ impl Session {
             .values()
             .any(|v| v == &value)
         {
-            self.usage.track(group, &value);
+            let suffix = match words {
+                ["read" | "tail", _, args @ ..] if !args.is_empty() => {
+                    format!(" -- {}", args.join(" "))
+                }
+                ["match", _, ..] => " -- TERM".to_string(),
+                ["diff" | "stat" | "changed", _, path] => format!(" -- {path}"),
+                _ => String::new(),
+            };
+            self.usage.track(group, &value, suffix);
         }
     }
 

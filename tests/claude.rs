@@ -211,7 +211,7 @@ fn guidance_and_counters_use_claude_names() {
         let hook = pre(root, "Bash", json!({"command":"git diff --cached --stat"}));
         assert_eq!(hook["additionalContext"].is_string(), i == 3);
     }
-    assert!(root.join("data/counts/fixture-indexstat").is_file());
+    assert!(!root.join("data/counts").exists());
 }
 
 #[test]
@@ -275,4 +275,65 @@ fn duplicate_edit_lines_and_interpolation_preserve_context() {
         serde_json::from_str(include_str!("../claude/.claude-plugin/marketplace.json")).unwrap();
     assert!(manifest.get("description").is_none());
     assert!(manifest["metadata"]["description"].is_string());
+}
+
+#[test]
+fn inline_code_is_limited_to_new_text_and_shell_rewrites_ask() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(".supertoken.toml"), "[text]\npart='new'\n").unwrap();
+    let edit = pre(
+        root,
+        "Edit",
+        json!({"old_string":"print('@st{part}')","new_string":"print('@st{part}')\nprint('@st{part}')"}),
+    );
+    assert_eq!(edit["updatedInput"]["old_string"], "print('@st{part}')");
+    assert_eq!(
+        edit["updatedInput"]["new_string"],
+        "print('@st{part}')\nprint('new')"
+    );
+    let write = pre(
+        root,
+        "Write",
+        json!({"file_path":"demo.py","content":"print('@st{part}', '@@st{part}')\r\n"}),
+    );
+    assert_eq!(
+        write["updatedInput"]["content"],
+        "print('new', '@st{part}')\r\n"
+    );
+    let save = Command::new(env!("CARGO_BIN_EXE_st"))
+        .current_dir(root)
+        .env("SUPERTOKEN_DICTIONARY", "")
+        .env("SUPERTOKEN_SESSION_DIR", root)
+        .args(["plugin", "claude_fixture", "session text greeting hello"])
+        .output()
+        .unwrap();
+    assert!(save.status.success());
+    for (tool, program, args) in shells() {
+        let cmd = if tool == "Bash" {
+            "printf '%s' '{greeting}'"
+        } else {
+            "Write-Output '{greeting}'"
+        };
+        let result = pre(
+            root,
+            tool,
+            json!({"command":format!("@st run {cmd}"),"timeout":5000}),
+        );
+        assert_eq!(result["permissionDecision"], "ask");
+        assert_eq!(result["updatedInput"]["timeout"], 5000);
+        let rewritten = result["updatedInput"]["command"].as_str().unwrap();
+        assert_eq!(rewritten, cmd.replace("{greeting}", "hello"));
+        let out = Command::new(program)
+            .args(args)
+            .arg(rewritten)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello");
+        assert_eq!(
+            pre(root, tool, json!({"command":"@st run {part}"}))["permissionDecision"],
+            "deny"
+        );
+    }
 }

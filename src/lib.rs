@@ -1,6 +1,8 @@
 //! Shared, user and project vocabulary with optional session-local additions.
 mod actions;
 mod dispatch;
+mod learning;
+pub use learning::Shell;
 mod storage;
 mod usage;
 pub use actions::{Output, Plan, run, write_new};
@@ -101,6 +103,8 @@ const CONTROLS: &[&str] = &[
     "plugin",
     "workspace",
     "fill",
+    "run",
+    "codexpy",
     "inter",
     "fmt",
     "version",
@@ -115,7 +119,7 @@ Define: project|global|session GROUP WORD VALUE (session requires plugin or MCP)
 bind [SCOPE] NAME VERB ... [-- ARGS] (default session, CLI needs project or global)
 batch WORD WORD (CLI: quote each multiword request, plugin/MCP: batch then one per line)
 Session: use GROUP... | leave GROUP... | capture WORD REQUEST
-Plugin: @st display WORD | @st session clear
+Plugin: @st display WORD | @st session clear | @st run {sessionText} ARGS (host shell)
 Implicit: inter echo word (whole words, @word stays literal, @@ prints @).
 Explicit: fmt echo {word} or fmt {struct Player}. Escape braces as {{ and }}.
 Legacy: expand TEXT with @word references and @@ for a literal at sign. Quote '@word' in PowerShell.
@@ -567,6 +571,9 @@ impl Session {
                 rest @ ..,
             ] if !rest.is_empty() => {
                 self.define(scope, group, key, &rest.join(" "))?;
+                if (*scope, *group) == ("session", "text") {
+                    self.usage.declared.insert(key.to_string());
+                }
                 format!("saved {group} {key} in {scope}")
             }
             _ => return self.resolve(words),
@@ -622,20 +629,8 @@ impl Session {
     }
 
     /// Explicit slots. Never feed an insertion back into the parser.
-    fn interpolate(&self, mut source: &str) -> Result<String> {
-        let mut out = String::new();
-        while let Some(at) = source.find(['{', '}']) {
-            out.push_str(&source[..at]);
-            source = &source[at..];
-            if source.starts_with("{{") || source.starts_with("}}") {
-                out.push_str(&source[..1]);
-                source = &source[2..];
-                continue;
-            }
-            let (field, tail) = source
-                .strip_prefix('{')
-                .and_then(|s| s.split_once('}'))
-                .ok_or("unmatched brace in fmt. Escape literal braces with {{ or }}")?;
+    fn interpolate(&self, source: &str) -> Result<String> {
+        Self::render(source, |field| {
             let args: Vec<_> = field.split_whitespace().collect();
             let Some(word) = args.first() else {
                 return Err("empty fmt slot".into());
@@ -650,6 +645,55 @@ impl Session {
             let Plan::Snippet(value) = self.operation(&args)? else {
                 return Err("fmt requires a snippet".into());
             };
+            Ok(value)
+        })
+    }
+
+    /// The hook returns the entire command to the host. This never dispatches
+    /// through the CLI, MCP, a batch or a writable project dictionary.
+    pub fn render_command(&self, source: &str, shell: Shell) -> Result<String> {
+        self.enabled("text")?;
+        let mut used = false;
+        let command = Self::render(source, |field| {
+            used = true;
+            if field == "codexpy" && shell == Shell::PowerShell {
+                return Ok(learning::CODEX_PY.into());
+            }
+            if self.usage.declared.contains(field)
+                && let Some(value) = self.memory.text.get(field)
+            {
+                return Ok(value.clone());
+            }
+            Err(
+                "run requires an explicit session text word. Escape literal braces as {{ or }}"
+                    .into(),
+            )
+        })?;
+        if !used
+            || command.trim().is_empty()
+            || command.contains('\0')
+            || command.trim_start().starts_with("@st ")
+        {
+            return Err("run requires a shell command with a slot, without nested requests".into());
+        }
+        Ok(command)
+    }
+
+    fn render(mut source: &str, mut lookup: impl FnMut(&str) -> Result<String>) -> Result<String> {
+        let mut out = String::new();
+        while let Some(at) = source.find(['{', '}']) {
+            out.push_str(&source[..at]);
+            source = &source[at..];
+            if source.starts_with("{{") || source.starts_with("}}") {
+                out.push_str(&source[..1]);
+                source = &source[2..];
+                continue;
+            }
+            let (field, tail) = source
+                .strip_prefix('{')
+                .and_then(|s| s.split_once('}'))
+                .ok_or("unmatched brace in fmt. Escape literal braces with {{ or }}")?;
+            let value = lookup(field)?;
             if out.len() + value.len() + tail.len() > 1024 * 1024 {
                 return Err("expansion exceeds 1 MiB".into());
             }

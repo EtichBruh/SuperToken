@@ -9,6 +9,9 @@ try {
     & .\build.ps1 -Test -PluginOnly -Offline:$Offline
     if ($LASTEXITCODE) {throw 'MCP-free build failed'}
     foreach ($hostName in 'codex','claude') {
+        $skill = "$hostName/plugins/supertoken-hooks/skills/supertoken-hooks"
+        New-Item -ItemType Directory -Force -Path $skill | Out-Null
+        Copy-Item -LiteralPath skills/supertoken-hooks/SKILL.md -Destination $skill -Force
         $bin = "$hostName/plugins/supertoken-hooks/bin"
         New-Item -ItemType Directory -Force -Path $bin | Out-Null
         Copy-Item -LiteralPath target/release/st.exe -Destination $bin -Force

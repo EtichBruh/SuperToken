@@ -58,9 +58,10 @@ Keep writes, captures and dependent steps separate. Split batches that would exc
 ### Literal commands and single-pass expansion
 
 - Only a leading `@st ` after optional spaces or tabs activates shell rewriting. Bare `st`, `st.exe`, paths and embedded mentions pass through. `@@st status` prints the literal `@st status`. An inactive hook leaves PowerShell to reject the marker.
-- The hook quotes the entire request as data for a fixed executable. The sandboxed CLI performs all operations, including explicit dictionary edits. PowerShell smart apostrophes are rejected. The request is limited to 8 KiB. Inline shell operators cannot start another command.
+- For standard requests the hook quotes the entire request as data for a fixed executable. The sandboxed CLI performs all operations, including explicit dictionary edits. PowerShell smart apostrophes are rejected. The request is limited to 8 KiB. Inline shell operators cannot start another command.
 - An alias must begin with a built-in verb. The resolver dispatches directly to that verb. It cannot call a second alias. Text substitution scans the original input once. Templates and captured text stay literal after insertion.
-- Only standalone added lines in `apply_patch` can expand. Use `+@@st record Player` to add the literal marker. Expanded lines keep their indentation and addition prefix, even if a template contains patch directives. The limit is 1 MiB. Check the resulting file because an inactive hook can leave a literal marker behind.
+- Use `@st{word}` inside added lines or `@@st{word}` for a literal. For host-executed shell code only, `@st run {word} ...` inserts an explicit session text word verbatim. Use trusted code and check quoting. See [inline code and shell commands](README.md#inline-code-and-shell-commands).
+- Whole-line markers in `apply_patch` expand only on added lines. Use `+@@st record Player` to add the literal marker. Expanded lines keep their indentation and addition prefix, even if a template contains patch directives. The limit is 1 MiB. Check the resulting file because an inactive hook can leave a literal marker behind.
 
 Example input to the patch tool, including the addition prefix
 
@@ -92,9 +93,9 @@ The [SQLite store](src/storage.rs) lives at `%TEMP%\supertoken-sessions-v1.sqlit
 
 Captures, session vocabulary, active groups, suggestion candidates and counters are stored **unencrypted**. Avoid secrets. State is limited to 2 MiB per session and expires after 24 hours without a successful shell request. Expired entries are removed on the next successful plugin shell transaction. Use `@st session clear` to remove the current entry immediately. The command doesn't change the global or project dictionary.
 
-The pre-hook separately counts five Git query categories with at least two tokens of savings per reuse in both tested encodings, including failed attempts. It stores one byte per session and category under `PLUGIN_DATA/counts` and suggests a shortcut on the third match. Those counters are independent of session suggestions and resets. Old Git hint files are pruned on session start. Stats separate command input, returned bytes and proposed edit savings. See the [accounting guide](README.md#estimate-saved-tokens). `display` provides plain text. The optional MCP adapter provides an inline widget. Neither integration can rewrite final chat prose.
+The [passive learner](README.md#passive-command-learning) recognizes native file reads, selected Git queries and the Codex Python launcher. It keeps bounded, hashed counters in the same SQLite database. `@st suggest off` disables observation and removes the counters for this session and workspace. Stats separate command input, returned bytes and proposed edit savings. See the [accounting guide](README.md#estimate-saved-tokens). `display` provides plain text. The optional MCP adapter provides an inline widget. Neither integration can rewrite final chat prose.
 
-The 0.4 startup message costs 31 tokens in `o200k_base` and 30 in `cl100k_base`. A one-off `git status` is shorter on its own. Use a marker when the generated text or repeated query is long enough to make up the difference. [Reproduce the example counts](examples/test-report/).
+[Repeat the output benchmarks](examples/test-report/). Short native commands can cost less than the marker.
 
 ## Historical 0.2.1 comparison
 
