@@ -1,8 +1,11 @@
 //! Shared, user and project vocabulary with optional session-local additions.
 mod actions;
+mod behavior;
+mod compact;
 mod dispatch;
 mod learning;
-pub use learning::Shell;
+mod search;
+pub use learning::{Advice, Shell};
 mod storage;
 mod usage;
 pub use actions::{Output, Plan, run, write_new};
@@ -18,6 +21,7 @@ pub type Result<T> = std::result::Result<T, String>;
 type Words = BTreeMap<String, String>;
 
 const OPERATIONS: &[(&str, &str, &str)] = &[
+    ("pwsh", "rx", "[-o|-gN|-CN] path regex or @textword"),
     (
         "git",
         "status",
@@ -42,6 +46,11 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
         "git",
         "diff",
         "ref [path]           patch, merge base to HEAD",
+    ),
+    (
+        "pwsh",
+        "summary",
+        "log [count]        compact log diagnostics and results",
     ),
     ("git", "work", "[path]               unstaged patch"),
     ("git", "staged", "[path]               staged patch"),
@@ -80,6 +89,7 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
 const GROUPS: [&str; 6] = ["git", "pwsh", "paths", "aliases", "text", "boilerplate"];
 const CONTROLS: &[&str] = &[
     "batch",
+    "fresh",
     "stats",
     "suggest",
     "accept",
@@ -118,6 +128,7 @@ CLI only: write FILE TEMPLATE [NAME] (create new)
 Define: project|global|session GROUP WORD VALUE (session requires plugin or MCP)
 bind [SCOPE] NAME VERB ... [-- ARGS] (default session, CLI needs project or global)
 batch WORD WORD (CLI: quote each multiword request, plugin/MCP: batch then one per line)
+rx [-o|-gN|-CN] PATH PATTERN (or @textword)\nfresh READ_REQUEST (persistent) | summary LOG [lines] (default 12)
 Session: use GROUP... | leave GROUP... | capture WORD REQUEST
 Plugin: @st display WORD | @st session clear | @st run {sessionText} ARGS (host shell)
 Implicit: inter echo word (whole words, @word stays literal, @@ prints @).
@@ -129,6 +140,8 @@ Run list for all available requests. Use ./name for a literal path.";
 #[derive(Default, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Vocabulary {
+    #[serde(skip_serializing)]
+    behavior: behavior::Behavior,
     paths: Words,
     aliases: Words,
     text: Words,
@@ -173,6 +186,7 @@ impl Vocabulary {
     }
 
     fn merge(&mut self, entries: &Self) -> Result<()> {
+        self.behavior.merge(&entries.behavior)?;
         for group in GROUPS {
             if let Some(words) = entries.group(group) {
                 for (word, value) in words {
@@ -268,6 +282,7 @@ impl Session {
         };
         session.sources = session.read_sources()?;
         session.vocab = session.combine(&session.sources)?;
+        session.usage.configure(&session.vocab.behavior);
         Ok(session)
     }
 
@@ -286,6 +301,7 @@ impl Session {
         let sources = self.read_sources()?;
         if sources != self.sources {
             self.vocab = self.combine(&sources)?;
+            self.usage.configure(&self.vocab.behavior);
             self.sources = sources;
         }
         Ok(())

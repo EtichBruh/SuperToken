@@ -30,6 +30,10 @@ plugintests = "tests/plugin.rs"
 pluginguide = "CODEX-PLUGIN.md"
 claudeguide = "CLAUDE-PLUGIN.md"
 claudetests = "tests/claude.rs"
+behavior = "src/behavior.rs"
+compact = "src/compact.rs"
+searchcode = "src/search.rs"
+guidancetests = "tests/guidance.rs"
 
 [aliases]
 recent = "log 5"

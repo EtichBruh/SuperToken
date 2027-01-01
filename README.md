@@ -4,7 +4,9 @@ SuperToken gives coding agents reusable words for commands, paths and code. Defi
 
 **[Codex on Linux](CODEX-PLUGIN.md#install-or-update-on-linux)** | **[Codex on Windows](CODEX-PLUGIN.md#install-or-update-on-windows)** | **[Install for Claude Code](CLAUDE-PLUGIN.md)** | **[Windows CLI](#quick-start-on-windows)**
 
-**New in 0.5** [Passive learning](#passive-command-learning) recognizes repeated native commands and suggests a shortcut for the next call. [Inline markers](#inline-code-and-shell-commands) work inside edits and explicitly marked shell scripts.
+**New in 0.6** [Guided reads](#guided-reads-and-compact-output) surface project shortcuts, recognize compound commands and track missed savings. Use [`rx`](#parameterized-regex-reads) for parameterized searches, `fresh` for changes and `summary` for build logs.
+
+[Passive learning](#passive-command-learning) recognizes repeated native commands and suggests a shortcut for the next call. [Inline markers](#inline-code-and-shell-commands) work inside edits and explicitly marked shell scripts.
 
 ## Estimated output tokens saved
 
@@ -145,7 +147,7 @@ This runs `changed main player`. Only `changed main` is saved, so `delta world` 
 
 ### Batch independent reads
 
-In Codex, prefer `@st batch srcdiff testdiff vocabdiff` over three separate shell calls. One batch pays the PowerShell and hook startup cost once. Keep requests separate when the next step depends on the previous result.
+In Codex, prefer `@st batch srcdiff testdiff vocabdiff` over three separate shell calls. One batch pays the shell and hook startup cost once. Keep requests separate when the next step depends on the previous result.
 
 In this source checkout, ask for all three unstaged diffs with one tool call.
 
@@ -204,13 +206,77 @@ For a trusted shell fragment, send these requests separately to the plugin.
 
 The hook returns `python -c "print('checkout')"` as the shell command. Use `@st run {codexpy} report.py` in PowerShell for the Codex desktop runtime with UTF-8 enabled. For repeated .NET tests, define `@st session text tests dotnet test src/Checkout.Tests/Checkout.Tests.csproj`, then use `@st run {tests} --filter Refund`.
 
-**Only `run` requests shell execution.** `fmt` and `inter` still produce text. A `run` slot accepts an explicit `session text` definition from this workspace and chat or the fixed PowerShell `codexpy` prefix. Captures, accepted suggestions and project/global dictionaries cannot provide commands. Only insert trusted code. Substitution does no quoting. Double literal braces, including braces in Python dictionaries and PowerShell blocks. Unmarked commands pass through. Claude asks to review the expanded command. Codex receives the full replacement for normal tool processing. The hook never launches the script itself.
+**Only `run` requests shell execution.** `fmt` and `inter` still produce text. A `run` slot accepts an explicit `session text` definition from this workspace and chat or the fixed PowerShell `codexpy` prefix. Captures, accepted suggestions and project/global dictionaries cannot provide commands. Only insert trusted code. Substitution does no quoting. Double literal braces, including braces in Python dictionaries and PowerShell blocks. Unmarked commands follow the configured learning mode. Claude asks to review the expanded command. Codex receives the full replacement for normal tool processing. The hook never launches the script itself.
 
 ### Reuse output without sending it twice
 
 Send `capture header read README.md 1 4` to `st`. It returns a short confirmation. Then send `expand Notes — @header` to `display`. The client gets the saved text once and may render an inline view with a copy button. Use `display` only when the user needs the result. If it's already visible, there's no need to echo it again.
 
 Use `@@` for a literal at sign. Expansion runs once. For typed arguments try `session text term Player` followed by `fill match README.md @term`. Snippet templates such as `record Player` work without a project file. The CLI can also create a new file with `.\st write Player.cs record Player` and refuses to overwrite an existing one.
+
+### Guided reads and compact output
+
+SuperToken 0.6 defaults to guided mode. The startup hook lists a bounded selection of project alias and path names, with read aliases first. Inspect the definitions with `@st find WORD`. For a larger project, discover both groups in one shell request.
+
+```text
+@st batch
+list aliases
+list paths
+```
+
+Keep the batch header on its own line. Send at most 16 independent requests. Use separate calls for shell code, writes, captures and dependent steps. Repeated identical file reads within a batch can refer to an earlier result.
+
+| Request | Result |
+|---|---|
+| `@st read engine 1 40` | Read a range normally, including previously seen lines. |
+| `@st fresh read engine 21 40` | Recheck the file and omit unchanged overlap when that makes the result smaller. Changed and new lines have one-based numbers in compact responses. |
+| `@st fresh raw engine` | Return the current text or an unchanged marker for a repeated result. Also works with `tail`, `match` and read aliases. |
+| `@st capture intro read engine 1 10` | Keep a snapshot. A matching fresh read can point back to `@st display intro`. |
+| `@st summary build.log 12` | Show a numbered excerpt from a workspace log, prioritizing diagnostics, test results and trailing lines. Defaults to 12 lines, accepts 1–100, and clips each to 480 bytes. |
+
+`fresh` requires a plugin or MCP session. It compares recent output fingerprints, keeping up to 32 entries and 4096 line fingerprints. It always rereads the source. This is a convenience for review, not a complete diff. Use ordinary reads to check exact output or deletions. The log summary never runs a build or infers its exit status. Check the original process result and full diagnostics before reporting success.
+
+### Parameterized regex reads
+
+Use `@st rx` in any workspace without installing Python or defining a project alias. It reads a single workspace file. Use the existing path words, full relative paths or `./name` for a bare filename. Use `match` for literal text.
+
+| Hook request | Output |
+|---|---|
+| `@st rx engine ^pub (struct\|enum)` | Numbered lines matching the expression |
+| `@st rx -C2 engine fn resolve\b` | Matching lines with two adjacent lines on each side, merging overlap |
+| `@st rx -o engine \b[A-Z]\w+\b` | Each matching substring |
+| `@st rx -g1 engine fn\s+(\w+)` | The first capture from each match |
+| `@st rx -g1 engine (?s)pub struct Session \{(.*?)\n\}` | A multiline capture between two markers |
+
+To share a parameterized regex across projects, send each request separately. The global definition writes a text word to your user dictionary. Pass a different path at each call.
+
+```text
+@st global text rustnames fn\s+(\w+)
+@st rx -g1 engine @rustnames
+@st rx -g1 src/dispatch.rs @rustnames
+```
+
+Use `session text` for a temporary pattern or `project text` for a shared project pattern. A whole pattern of the form `@word` resolves a text word once. Regexes use Rust regex syntax. The default scans lines. Extraction scans the full file and supports `(?s)` for newlines and `(?m)` for line anchors. Backreferences and lookaround are unsupported. Limit inputs to 8 MiB of UTF-8, patterns to 4096 bytes and context to 20 lines per side. Results stop at 100 matches or matching lines and must fit 64 KiB. No regex request runs code or edits files.
+
+
+### Behavior settings
+
+The optional `[behavior]` table belongs in the project `.supertoken.toml` or the global dictionary. Project settings override individual global settings. These are the defaults.
+
+```toml
+[behavior]
+mode = "guided"
+suggest_after = 3
+discover_project_aliases = true
+detect_compound_commands = true
+prefer_batch = true
+```
+
+- `guided` recommends a shorter known shortcut on first use and suggests batches for independent reads. Native commands continue unchanged.
+- `passive` keeps delayed suggestions for standalone commands and the short startup message.
+- `strict` adds a denial with a concrete shorter replacement for eligible single file reads. Mixed shell commands, pipelines, searches, Git commands and unsupported operations remain advisory or pass through. Use strict mode only for workspaces where you want this extra enforcement.
+- `suggest_after` takes an integer of at least two. Session overrides from `@st suggest N` take priority. `@st suggest off` disables suggestions, strict denials, native tracking and automatic read history in that session. `@st session clear` restores the configured defaults.
+
 
 ### Estimate saved tokens
 
@@ -226,11 +292,13 @@ The CLI estimates a single operation. Plugin totals follow the chat and workspac
 | Calls combined | Extra shell round trips avoided by batching. |
 | Proposed edits | Plugin marker bytes versus expanded bytes, including indentation and patch prefixes. Excludes escaped markers and unchanged context. A proposal may still be declined. |
 
-Estimates use four UTF-8 bytes per token with rounding. The fields measure different costs and should not be added together. They exclude transport, startup, model reasoning and retries. They do not measure a provider bill. Use `stats reset` for fresh counters or `session clear` to remove session words and statistics. Passive observations and shell rewrites via `run` do not contribute to these totals.
+Estimates use four UTF-8 bytes per token with rounding. The fields measure different costs and should not be added together. They exclude transport, startup, model reasoning and retries. They do not measure a provider bill. Use `stats reset` for fresh counters or `session clear` to remove session words and statistics. Linux compares reads with Bash equivalents such as `head`, `sed`, `tail`, `cat` and `rg`. Windows uses PowerShell baselines. Shell expansions via `run` are excluded.
+
+Plugin stats count supported reads as successful SuperToken file requests plus recognized native read attempts. Adoption is the fraction handled by SuperToken. Missed opportunities estimate the input difference for shorter direct replacements, separately from actual use and strict denials. Native calls are observed before execution, so they can include failed commands or skipped branches. Fresh output savings are measured in bytes. Use these counters for comparisons within a session.
 
 ### Passive command learning
 
-The Codex and Claude `PreToolUse` hooks recognize supported native command shapes, even before an agent uses `@st`. They count attempts, including failed commands. The original command continues unchanged. No second PowerShell launch or `PostToolUse` hook is needed.
+The Codex and Claude `PreToolUse` hooks recognize supported native command shapes, even before an agent uses `@st`. They count attempts, including failed commands. Only opt-in strict mode can deny a supported native read. No second PowerShell launch or `PostToolUse` hook is needed.
 
 For example, after three range reads of `Met.txt` with different offsets, the latest command might be
 
@@ -243,10 +311,10 @@ The agent receives `Next use: @st bind met read Met.txt -- 39 29`. On the next u
 | Native input | What the hook recognizes |
 |---|---|
 | PowerShell | `Get-Content` ranges, raw reads, tails, simple literal searches and the fixed Codex Python prefix |
-| Bash | `cat`, `head -n`, `tail -n`, `sed -n 'A,Bp'` and selected literal searches |
+| Bash | `cat`, `head -40`, `tail -20`, their `-n` forms, `sed -n 'A,Bp'`, `tail -n +A FILE | head -N`, `head -N FILE | tail -n +A` and selected literal searches |
 | Git in either shell | Repository root, staged checks and statistics, one-line log counts, and comparisons to common base branches |
 
-Only supported standalone commands with simple workspace-relative paths qualify. Search hints use `TERM` in place of the search text. Replace it with the intended literal. SuperToken match results use line numbers and a 100-hit limit. Shell pipelines outside the supported forms, arbitrary programs and unknown launchers are ignored. A brief command or an expensive hint may never qualify.
+The observer recognizes simple workspace-relative paths. In guided and strict modes it can inspect up to 16 supported parts of an 8 KiB command separated by semicolons, newlines or `&&`. It skips ambiguous syntax such as heredocs and command substitution and stops at directory changes. No command is replayed. Search hints use `TERM` in place of the search text. Replace it with the intended literal. SuperToken match results use line numbers and a 100-hit limit. Shell pipelines outside the supported forms, arbitrary programs and unknown launchers are ignored. A brief command or an expensive hint may never qualify.
 
 `@st suggest N` changes the minimum number of sightings in this session (default 3). `@st suggest off` disables and clears both learning systems. `@st session clear` also removes session words and restores the default. Passive counters store up to 64 hashed patterns per host session and workspace in the session database. They expire after a day and do not store raw commands, search terms, paths or script arguments. A tip can show the current file path. Counters are best effort under database contention.
 

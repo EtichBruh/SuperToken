@@ -162,10 +162,10 @@ fn points_to_available_binding_and_avoids_name_collisions() {
             "Get-Content .\\Met.txt | Select-Object -Skip 1 -First 2",
         )
     };
+    assert_eq!(see().unwrap(), "Shortcut: @st met 2 2");
     for _ in 0..2 {
         assert!(see().is_none());
     }
-    assert_eq!(see().unwrap(), "Shortcut: @st met 2 2");
     powershell_request(&root, "chat", "session clear");
     std::fs::write(
         root.join(".supertoken.toml"),
@@ -186,6 +186,8 @@ fn points_to_available_binding_and_avoids_name_collisions() {
 fn unsupported_shell_input_is_ignored_and_passive_data_is_bounded() {
     let d = tempdir().unwrap();
     let root = workspace(d.path(), "repo");
+    // Passive mode retains the standalone-only 0.5 recognizer.
+    std::fs::write(root.join(".supertoken.toml"), "[behavior]\nmode='passive'").unwrap();
     let see = |cmd: &str| powershell_event(&root, "privacy", cmd);
     for cmd in [
         "Get-Content ../Met.txt",

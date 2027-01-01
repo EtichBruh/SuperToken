@@ -1,5 +1,7 @@
 # SuperToken Hooks for Codex on Linux and Windows
 
+Version 0.6 defaults to [guided mode](README.md#behavior-settings). Use [compact reads and log summaries](README.md#guided-reads-and-compact-output) for repeated checks.
+
 Use `@st` at the start of a Codex shell request or a patch addition. The plugin bundles a Rust executable compiled with `--no-default-features`. It runs without a server, network connection or MCP client.
 
 ## Install or update on Linux

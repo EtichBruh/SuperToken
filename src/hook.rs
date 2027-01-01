@@ -2,10 +2,11 @@
 use serde_json::{Value, json};
 use std::io::Read;
 use std::path::Path;
-use supertoken::{Plan, Result, Session, Shell};
+use supertoken::{Advice, Plan, Result, Session, Shell};
 
-const INTRO: &str = "Shell @st find WORD or @st batch WORD WORD. Run and save: @st bind NAME VERB ARGS. Patch +@st TEMPLATE NAME. Escape @@st.";
-const CLAUDE_INTRO: &str = "Bash/PowerShell @st find WORD or @st batch WORD WORD. Run and save: @st bind NAME VERB ARGS. Write content or Edit new_string: line @st TEMPLATE NAME. Escape @@st.";
+const INTRO: &str =
+    "Shell @st find WORD or @st bind NAME VERB ARGS. Patch +@st TEMPLATE NAME. Escape @@st.";
+const CLAUDE_INTRO: &str = "Bash/PowerShell @st find WORD or @st bind NAME VERB ARGS. Write content or Edit new_string: line @st TEMPLATE NAME. Escape @@st.";
 const MAX_PATCH: usize = 1024 * 1024;
 
 // Codex names its shell tool "Bash" even when it runs PowerShell on Windows.
@@ -54,12 +55,22 @@ fn context(event: &str, text: &str) -> Value {
     json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":text}})
 }
 
+fn startup(input: &Value, intro: &str) -> Value {
+    let text = input["cwd"]
+        .as_str()
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .map(|p| Session::guidance(p, intro))
+        .unwrap_or_else(|| intro.into());
+    context("SessionStart", &text)
+}
+
 fn handle(input: &Value, exe: &Path) -> Value {
     let event = input["hook_event_name"].as_str().unwrap_or("");
     let tool = input["tool_name"].as_str().unwrap_or("");
     let cmd = input["tool_input"]["command"].as_str().unwrap_or("");
     if event == "SessionStart" {
-        return context(event, INTRO);
+        return startup(input, INTRO);
     }
     if event != "PreToolUse" {
         return json!({});
@@ -71,7 +82,7 @@ fn handle(input: &Value, exe: &Path) -> Value {
     match tool {
         "Bash" if request.is_none() && !escaped => {
             if let Some(suggestion) = observe(input, sid, CODEX_SHELL, cmd) {
-                return context(event, &suggestion);
+                return suggestion;
             }
             return json!({});
         }
@@ -120,7 +131,7 @@ fn deny(event: &str, reason: &str) -> Value {
 fn handle_claude(input: &Value, exe: &Path) -> Value {
     let event = input["hook_event_name"].as_str().unwrap_or("");
     if event == "SessionStart" {
-        return context(event, CLAUDE_INTRO);
+        return startup(input, CLAUDE_INTRO);
     }
     if event != "PreToolUse" {
         return json!({});
@@ -158,7 +169,7 @@ fn handle_claude(input: &Value, exe: &Path) -> Value {
                 .map(|command| (command, decision(request)))
         } else {
             if let Some(suggestion) = observe(input, sid, shell, text) {
-                return context(event, &suggestion);
+                return suggestion;
             }
             return json!({});
         }
@@ -542,6 +553,11 @@ fn expire_counts(dir: &Path) {
     }
 }
 
-fn observe(input: &Value, sid: Option<&str>, shell: Shell, cmd: &str) -> Option<String> {
-    Session::observe(Path::new(input["cwd"].as_str()?), sid?, shell, cmd)
+fn observe(input: &Value, sid: Option<&str>, shell: Shell, cmd: &str) -> Option<Value> {
+    Some(
+        match Session::advise(Path::new(input["cwd"].as_str()?), sid?, shell, cmd)? {
+            Advice::Hint(text) => context("PreToolUse", &text),
+            Advice::Deny(reason) => deny("PreToolUse", &reason),
+        },
+    )
 }

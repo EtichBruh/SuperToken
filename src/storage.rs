@@ -97,6 +97,9 @@ fn setup(db: Connection) -> Result<Connection> {
             CREATE TABLE IF NOT EXISTS edits(
             id TEXT, root TEXT, updated INTEGER, markers INTEGER, typed INTEGER, expanded INTEGER,
             PRIMARY KEY(id,root));
+            CREATE TABLE IF NOT EXISTS opportunities(
+            scope INTEGER PRIMARY KEY, updated INTEGER, reads INTEGER, missed INTEGER,
+            tokens INTEGER, blocked INTEGER);
             CREATE TABLE IF NOT EXISTS passive(
             scope INTEGER, pattern INTEGER, updated INTEGER, hits INTEGER, shown INTEGER,
             PRIMARY KEY(scope,pattern));
@@ -108,82 +111,92 @@ fn setup(db: Connection) -> Result<Connection> {
 
 // No command, file name, argument or result is persisted by the observer.
 // Hash collisions can only merge counters. A hint always uses the current input.
-fn fingerprint(value: impl std::hash::Hash) -> i64 {
+pub(crate) fn fingerprint(value: impl std::hash::Hash) -> i64 {
     use std::hash::{DefaultHasher, Hasher};
     let mut hash = DefaultHasher::new();
     value.hash(&mut hash);
     hash.finish() as i64
 }
 
-pub(crate) struct Observation {
+pub(crate) struct Observer {
     db: Connection,
     scope: i64,
-    key: i64,
-    pub hits: usize,
 }
 
-impl Observation {
-    // Generate the proposal outside a write transaction. Only the first
-    // observer to claim this counter emits a hint, even under contention.
-    pub fn claim(self) -> bool {
-        matches!(
-            self.db.execute(
-                "UPDATE passive SET shown=1 WHERE scope=?1 AND pattern=?2 AND shown=0 AND hits>=?3",
-                params![self.scope, self.key, self.hits as i64]
-            ),
-            Ok(1)
-        )
+#[derive(Default)]
+pub(crate) struct Totals {
+    pub reads: usize,
+    pub missed: usize,
+    pub tokens: usize,
+    pub blocked: usize,
+}
+
+impl Observer {
+    // All candidates have already been resolved. No file or child-process work
+    // inside this transaction. Each pattern is eligible for a hint only once.
+    pub fn record(
+        &mut self,
+        patterns: &[&str],
+        totals: Totals,
+        mut announce: impl FnMut(usize, usize) -> bool,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let scope = self.scope;
+        tx.execute("DELETE FROM passive WHERE updated<unixepoch()-86400", [])
+            .map_err(db_error)?;
+        for (i, pattern) in patterns.iter().enumerate() {
+            let key = fingerprint(pattern);
+            let hits: Option<i64> = tx
+                .query_row(
+                    "INSERT INTO passive VALUES (?1,?2,unixepoch(),1,0)
+                 ON CONFLICT(scope,pattern) DO UPDATE SET hits=hits+1,updated=unixepoch()
+                 WHERE shown=0 RETURNING hits",
+                    params![scope, key],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_error)?;
+            if let Some(hits) = hits
+                && announce(i, hits as usize)
+            {
+                tx.execute(
+                    "UPDATE passive SET shown=1 WHERE scope=?1 AND pattern=?2",
+                    params![scope, key],
+                )
+                .map_err(db_error)?;
+            }
+        }
+        tx.execute("DELETE FROM passive WHERE rowid IN
+            (SELECT rowid FROM passive WHERE scope=?1 ORDER BY updated DESC,rowid DESC LIMIT -1 OFFSET 64)",
+            [scope]).map_err(db_error)?;
+        if totals.reads + totals.blocked > 0 {
+            tx.execute(
+                "DELETE FROM opportunities WHERE updated<unixepoch()-86400",
+                [],
+            )
+            .map_err(db_error)?;
+            tx.execute("INSERT INTO opportunities VALUES (?1,unixepoch(),?2,?3,?4,?5)
+                ON CONFLICT(scope) DO UPDATE SET updated=unixepoch(), reads=reads+excluded.reads,
+                missed=missed+excluded.missed, tokens=tokens+excluded.tokens, blocked=blocked+excluded.blocked",
+                params![scope,totals.reads as i64,totals.missed as i64,totals.tokens as i64,totals.blocked as i64]).map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
     }
 }
 
 impl Session {
-    pub(crate) fn count_pattern(
-        &mut self,
-        sid: &str,
-        pattern: &str,
-    ) -> Result<Option<Observation>> {
-        // A hint is optional. Do not queue behind a busy tool for seconds.
-        let mut db = setup(connect_timeout(
+    pub(crate) fn observer(&mut self, sid: &str) -> Result<Option<Observer>> {
+        let db = setup(connect_timeout(
             &database()?,
             true,
             std::time::Duration::from_millis(50),
         )?)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        self.restore(&tx, sid)?;
-        let threshold = self.usage.threshold;
-        if threshold == 0 {
-            return Ok(None);
-        }
+        self.restore(&db, sid)?;
         let scope = fingerprint((sid, self.root.to_str().ok_or("invalid path")?));
-        let key = fingerprint(pattern);
-        tx.execute("DELETE FROM passive WHERE updated<unixepoch()-86400", [])
-            .map_err(db_error)?;
-        let hits: Option<i64> = tx
-            .query_row(
-                "INSERT INTO passive VALUES (?1,?2,unixepoch(),1,0)
-             ON CONFLICT(scope,pattern) DO UPDATE SET hits=hits+1,updated=unixepoch()
-             WHERE shown=0 RETURNING hits",
-                params![scope, key],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(db_error)?;
-        if hits == Some(1) {
-            tx.execute("DELETE FROM passive WHERE rowid IN
-                (SELECT rowid FROM passive WHERE scope=?1 ORDER BY updated DESC,rowid DESC LIMIT -1 OFFSET 64)",
-                [scope]).map_err(db_error)?;
-        }
-        tx.commit().map_err(db_error)?;
-        Ok(hits
-            .filter(|&n| n as u64 >= threshold)
-            .map(|hits| Observation {
-                db,
-                scope,
-                key,
-                hits: hits as usize,
-            }))
+        Ok((self.usage.threshold > 0).then_some(Observer { db, scope }))
     }
 
     pub fn valid_session(id: &str) -> bool {
@@ -211,6 +224,7 @@ impl Session {
                 .map_err(|_| "invalid session, use @st session clear")?;
             (self.memory, self.active, self.usage) = state;
             self.vocab = self.combine(&self.sources)?;
+            self.usage.configure(&self.vocab.behavior);
         }
         Ok(())
     }
@@ -319,6 +333,11 @@ impl Session {
                 [fingerprint((sid, key))],
             )
             .map_err(db_error)?;
+            tx.execute(
+                "DELETE FROM opportunities WHERE scope=?1",
+                [fingerprint((sid, key))],
+            )
+            .map_err(db_error)?;
             tx.commit().map_err(db_error)?;
             return Ok("session cleared".into());
         }
@@ -331,6 +350,14 @@ impl Session {
             session.line(line)?
         };
         if line.trim() == "stats" {
+            let (reads, missed, tokens, blocked): (i64,i64,i64,i64) = db.query_row(
+                "SELECT reads,missed,tokens,blocked FROM opportunities WHERE scope=?1 AND updated>=unixepoch()-86400",
+                [fingerprint((sid,key))], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
+                .optional().map_err(db_error)?.unwrap_or_default();
+            let optimized = session.usage.reads as i64;
+            let total = reads + optimized;
+            let adoption = (100 * optimized).checked_div(total).unwrap_or_default();
+            out.push_str(&format!("Supported reads: {total} | optimized {optimized} | adoption {adoption}%\nMissed opportunities: {missed} (~{tokens} input tokens) | strict blocks {blocked}\n"));
             let (markers,typed,expanded):(i64,i64,i64)=db.query_row(
                "SELECT markers,typed,expanded FROM edits WHERE id=?1 AND root=?2 AND updated>=unixepoch()-86400",
                params![sid,key], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(db_error)?.unwrap_or_default();
@@ -344,8 +371,15 @@ impl Session {
                 "Proposed edits: {markers} markers | {typed} -> {expanded} bytes | {change}\n"
             ));
         }
-        let saved = serde_json::to_vec(&(&session.memory, &session.active, &session.usage))
-            .map_err(|e| e.to_string())?;
+        let serialize = |s: &Session| {
+            serde_json::to_vec(&(&s.memory, &s.active, &s.usage)).map_err(|e| e.to_string())
+        };
+        let mut saved = serialize(&session)?;
+        if saved.len() > MAX_STATE {
+            // Fingerprints are disposable. Do not evict real session vocabulary.
+            session.usage.history = Default::default();
+            saved = serialize(&session)?;
+        }
         if saved.len() > MAX_STATE {
             if matches!(
                 line.split_whitespace().next(),
@@ -363,12 +397,22 @@ impl Session {
             tx.execute_batch(
                 "DELETE FROM sessions WHERE updated<unixepoch()-86400;
                              DELETE FROM edits WHERE updated<unixepoch()-86400;
+                             DELETE FROM opportunities WHERE updated<unixepoch()-86400;
                              DELETE FROM passive WHERE updated<unixepoch()-86400;",
             )
             .map_err(db_error)?;
             if line.split_whitespace().eq(["suggest", "off"]) {
                 tx.execute(
                     "DELETE FROM passive WHERE scope=?1",
+                    [fingerprint((sid, key))],
+                )
+                .map_err(db_error)?;
+            }
+            if line.split_whitespace().eq(["stats", "reset"])
+                || line.split_whitespace().eq(["suggest", "off"])
+            {
+                tx.execute(
+                    "DELETE FROM opportunities WHERE scope=?1",
                     [fingerprint((sid, key))],
                 )
                 .map_err(db_error)?;

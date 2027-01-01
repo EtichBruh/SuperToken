@@ -1,5 +1,7 @@
 # SuperToken Hooks for Claude Code on Windows
 
+Version 0.6 defaults to [guided mode](README.md#behavior-settings). Use [compact reads and log summaries](README.md#guided-reads-and-compact-output) for repeated checks.
+
 Require Claude Code 2.1.139 or later for [exec-form hook arguments](https://code.claude.com/docs/en/hooks#exec-form-and-shell-form). Use `@st` at the start of a Bash or PowerShell command, or on a line of its own in Write and Edit text. The plugin bundles the same Rust executable as the [Codex plugin](CODEX-PLUGIN.md). It runs without a server, network connection or MCP client. Both plugins can be installed on one machine.
 
 ## Install or update

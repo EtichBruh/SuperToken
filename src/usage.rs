@@ -56,6 +56,14 @@ pub(crate) struct Usage {
     #[serde(skip)]
     batch_bytes: Option<usize>,
     pub(crate) threshold: u64,
+    #[serde(default)]
+    configured: bool,
+    #[serde(default)]
+    pub(crate) reads: u64,
+    #[serde(default)]
+    pub(crate) suggested_paths: VecDeque<i64>,
+    #[serde(default)]
+    pub(crate) history: crate::compact::History,
     // Captures, imported dictionaries and accepted suggestions cannot supply shell code.
     #[serde(default)]
     pub(crate) declared: std::collections::BTreeSet<String>,
@@ -69,6 +77,10 @@ impl Default for Usage {
             metrics: Metrics::default(),
             batch_bytes: None,
             threshold: 3,
+            configured: false,
+            reads: 0,
+            suggested_paths: VecDeque::new(),
+            history: Default::default(),
             declared: Default::default(),
             next: 1,
             recent: VecDeque::new(),
@@ -101,6 +113,12 @@ impl Metrics {
 }
 
 impl Usage {
+    pub fn configure(&mut self, behavior: &crate::behavior::Behavior) {
+        if !self.configured && self.threshold != 0 {
+            self.threshold = behavior.suggest_after.unwrap_or(3);
+        }
+    }
+
     pub(crate) fn account(&mut self, line: &str, returned: usize, plugin: bool) {
         let size = tokens(line.len() + if plugin { 4 } else { 0 });
         self.metrics.input += size;
@@ -206,9 +224,15 @@ impl Session {
                 tokens(bytes + marker)
             };
             metrics.expanded += tokens(size);
-            // Do not nudge an agent into investing in a prefix when the
-            // native command is already as cheap as this request.
-            if tokens(size) <= tokens(bytes + marker) {
+            // A short alias can still beat head/tail when the long-form
+            // SuperToken request itself costs as much as the native command.
+            let repeated = match words {
+                ["read" | "tail" | "match", _, args @ ..] => {
+                    4 + args.iter().map(|arg| arg.len() + 1).sum::<usize>()
+                }
+                _ => bytes,
+            };
+            if tokens(size) <= tokens(repeated + marker) {
                 return;
             }
         }
@@ -217,6 +241,8 @@ impl Session {
             _ => words,
         };
         let (group, value) = match words {
+            // Search patterns can contain private code. Never learn them.
+            ["rx" | "summary", ..] => return,
             ["expand", body] if body.len() >= 16 && !body.contains('@') => {
                 ("text", body.to_string())
             }
@@ -259,9 +285,15 @@ impl Session {
         let info = match words {
             ["stats", "reset"] if persistent => {
                 self.usage.metrics = Metrics::default();
+                self.usage.reads = 0;
+                self.usage.history.saved = 0;
                 "counter reset".into()
             }
-            ["stats"] if persistent => self.usage.metrics.summary(),
+            ["stats"] if persistent => format!(
+                "{}\nFresh output saved {} bytes",
+                self.usage.metrics.summary(),
+                self.usage.history.saved
+            ),
             ["stats", args @ ..] if !args.is_empty() => {
                 let size = self.resolve(args)?.baseline();
                 let input = tokens(args.join(" ").len() + if self.plugin { 4 } else { 0 });
@@ -279,7 +311,10 @@ impl Session {
             }
             ["suggest", "off"] => {
                 self.usage.recent.clear();
+                self.usage.suggested_paths.clear();
+                self.usage.history = Default::default();
                 self.usage.threshold = 0;
+                self.usage.configured = true;
                 "suggestions off".into()
             }
             ["suggest", n] => {
@@ -288,6 +323,7 @@ impl Session {
                     .ok()
                     .filter(|n| *n >= 2)
                     .ok_or("suggest N requires N >= 2")?;
+                self.usage.configured = true;
                 format!("suggest after {n} uses")
             }
             ["suggest"] => {

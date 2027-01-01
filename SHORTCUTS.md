@@ -12,7 +12,10 @@ Run `.\st` from this folder, or `..\st --root ..` from `src`. The executable is 
 | `accept ID NAME` | Save a suggested alias or text word in this session |
 | `bind [SCOPE] NAME VERB ... [-- ARGS]` | Run and save the prefix on success. MCP defaults to session. The CLI needs project or global. |
 | `batch srcdiff testdiff vocabdiff` | Up to 16 reads. For multiword items use one line each after a standalone `batch` in MCP, or quote each CLI item. |
-| `files [path]` | PowerShell Get-ChildItem, sorted immediate children including hidden entries |
+| `files [path]` | Sorted immediate children including hidden entries |
+| `rx [-g1\|-o\|-C2] PATH PATTERN` | Numbered regex lines, capture group, whole matches or context. Reuse a pattern with `@word` |
+| `fresh READ_REQUEST` | Recheck a file and omit unchanged results in a persistent session |
+| `summary LOG [count]` | Compact diagnostics and result lines from a saved log |
 | `read path [start] [count]` | Get-Content slice from line 1 by default, up to 40 lines by default |
 | `raw path` | Read a whole UTF-8 file directly, skipping its BOM and preserving line endings. Use a single call for exact output. |
 | `tail path [count]` | Get-Content -Tail, default 20 lines |

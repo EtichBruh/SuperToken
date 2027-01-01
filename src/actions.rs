@@ -2,11 +2,18 @@ use crate::{Plan::*, Result, Session};
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum Plan {
     Info(String),
     Snippet(String),
     Raw(String),
+    Summary(String, u32),
+    Regex {
+        path: String,
+        pattern: String,
+        group: Option<usize>,
+        context: usize,
+    },
     Git(Vec<String>),
     Pwsh {
         script: &'static str,
@@ -21,7 +28,22 @@ impl Plan {
     // These strings are for measurement only and never sent to a shell.
     pub(crate) fn baseline(&self) -> Option<usize> {
         Some(match self {
-            Info(_) | Snippet(_) => return None,
+            Info(_) | Snippet(_) | Summary(..) => return None,
+            Regex {
+                path,
+                pattern,
+                group,
+                context,
+            } => {
+                let opts = match group {
+                    Some(0) => "-o ".into(),
+                    Some(n) => format!("-o -r '${n}' "),
+                    None if *context > 0 => format!("-n -C{context} "),
+                    None => "-n ".into(),
+                };
+                format!("rg {opts}'{pattern}' '{path}'").len()
+            }
+            Raw(path) if cfg!(target_os = "linux") => format!("cat '{path}'").len(),
             Raw(path) => format!("gc -Raw '{path}'").len(),
             Git(args) if args.first().is_some_and(|s| s == "status") => "git status -sb".len(),
             Git(args) => {
@@ -39,6 +61,20 @@ impl Plan {
                 data,
                 count,
             } => match *script {
+                FILES if cfg!(target_os = "linux") => format!("ls -A '{path}'"),
+                MATCH if cfg!(target_os = "linux") => format!("rg -inF '{data}' '{path}'"),
+                TAIL if cfg!(target_os = "linux") => format!("tail -n {count} '{path}'"),
+                READ if cfg!(target_os = "linux") => {
+                    let first = data.parse::<u32>().unwrap_or(1);
+                    if first == 1 {
+                        format!("head -n {count} '{path}'")
+                    } else {
+                        format!(
+                            "sed -n '{first},{}p' '{path}'",
+                            first.saturating_add(*count).saturating_sub(1)
+                        )
+                    }
+                }
                 FILES => format!("ls '{path}' -Force -Name"),
                 MATCH => {
                     format!("sls -SimpleMatch '{data}' '{path}'")
@@ -53,9 +89,28 @@ impl Plan {
         })
     }
 
+    pub(crate) fn is_read(&self) -> bool {
+        matches!(
+            self,
+            Raw(_)
+                | Regex { .. }
+                | Pwsh {
+                    script: READ | TAIL | MATCH,
+                    ..
+                }
+        )
+    }
+
     pub fn preview(&self) -> String {
         match self {
             Info(value) | Snippet(value) => value.clone(),
+            Regex {
+                path,
+                pattern,
+                group,
+                context,
+            } => format!("rx {path:?} pattern={pattern:?} group={group:?} context={context}"),
+            Summary(path, count) => format!("summary {path:?} {count}"),
             Raw(path) => format!("raw {path:?}"),
             Git(args) => format!("git {args:?}"),
             Pwsh {
@@ -101,7 +156,7 @@ pub fn checked_file(root: &Path, path: &str) -> Result<std::path::PathBuf> {
     Ok(canonical)
 }
 
-fn path_arg(session: &Session, token: &str) -> Result<String> {
+pub(crate) fn path_arg(session: &Session, token: &str) -> Result<String> {
     session.vocab.check_conflict(token)?;
     if let Some(path) = session.vocab.paths.get(token) {
         session.enabled("paths")?;
@@ -128,8 +183,8 @@ fn number(arg: Option<&&str>, default: u32, limit: u32) -> Result<u32> {
 }
 
 // Request values travel only in environment variables, never in the script text.
-const READ: &str = "Get-Content -LiteralPath $env:ST_PATH | Select-Object -Skip ([int]$env:ST_DATA - 1) -First ([int]$env:ST_COUNT)";
-const TAIL: &str = "Get-Content -LiteralPath $env:ST_PATH -Tail ([int]$env:ST_COUNT)";
+pub(crate) const READ: &str = "Get-Content -LiteralPath $env:ST_PATH | Select-Object -Skip ([int]$env:ST_DATA - 1) -First ([int]$env:ST_COUNT)";
+pub(crate) const TAIL: &str = "Get-Content -LiteralPath $env:ST_PATH -Tail ([int]$env:ST_COUNT)";
 const FILES: &str = "Get-ChildItem -LiteralPath $env:ST_PATH -Force | Sort-Object Name | Select-Object -ExpandProperty Name";
 const MATCH: &str = "Select-String -LiteralPath $env:ST_PATH -SimpleMatch -Pattern $env:ST_DATA | Select-Object -First 100 | ForEach-Object { '{0}: {1}' -f $_.LineNumber, $_.Line }";
 
@@ -233,6 +288,10 @@ pub(crate) fn operation(session: &Session, verb: &str, args: &[&str]) -> Result<
             String::new(),
             0,
         )),
+        "rx" => crate::search::query(session, args),
+        "summary" if (1..=2).contains(&args.len()) => {
+            Ok(Summary(target(args[0])?, number(args.get(1), 12, 100)?))
+        }
         "raw" if args.len() == 1 => Ok(Raw(target(args[0])?)),
         "read" if (1..=3).contains(&args.len()) => Ok(pwsh(
             READ,
@@ -438,6 +497,27 @@ fn child_output(
 pub fn run(root: &Path, plan: Plan) -> Result<Output> {
     let grep = matches!(&plan,Git(args) if args.first().is_some_and(|s|s=="grep"));
     let mut child = match plan {
+        Regex {
+            path,
+            pattern,
+            group,
+            context,
+        } => {
+            let full = checked_file(root, &path)?;
+            return Ok(Output {
+                stdout: crate::search::search(&full, &pattern, group, context)?,
+                stderr: String::new(),
+                code: 0,
+            });
+        }
+        Summary(path, count) => {
+            let full = checked_file(root, &path)?;
+            return Ok(Output {
+                stdout: crate::compact::summary(&full, count as usize)?,
+                stderr: String::new(),
+                code: 0,
+            });
+        }
         Raw(path) => {
             let full = checked_file(root, &path)?;
             if !full.is_file() {

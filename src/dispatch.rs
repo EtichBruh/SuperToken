@@ -23,7 +23,7 @@ pub(crate) fn parse_request<'a>(line: &'a str, vocab: &Vocabulary) -> Vec<&'a st
     let mut args: Vec<_> = line.split_whitespace().collect();
     let mut start = match args.as_slice() {
         ["capture", _, ..] => 2,
-        ["preview" | "stats" | "fill", ..] => 1,
+        ["preview" | "stats" | "fill" | "fresh", ..] => 1,
         ["bind", "project" | "session" | "global", _, ..] => 3,
         ["bind", _, ..] => 2,
         _ => 0,
@@ -46,7 +46,8 @@ pub(crate) fn parse_request<'a>(line: &'a str, vocab: &Vocabulary) -> Vec<&'a st
     }
     let pattern = match full.as_slice() {
         ["inter" | "fmt" | "expand", ..] => 1,
-        ["match", _, ..] | ["inspect", "grep", ..] => 2,
+        ["rx", flag, _, ..] if flag.starts_with('-') => 3,
+        ["rx", _, ..] | ["match", _, ..] | ["inspect", "grep", ..] => 2,
         _ => return args,
     };
     if prefix.len() > pattern {
@@ -64,7 +65,7 @@ pub(crate) fn parse_request<'a>(line: &'a str, vocab: &Vocabulary) -> Vec<&'a st
         rest = &rest.trim_start()[word.len()..];
     }
     rest = rest.strip_prefix(char::is_whitespace).unwrap_or_default();
-    if pattern == 2 {
+    if pattern >= 2 {
         for q in ['"', '\''] {
             if let Some(body) = rest.strip_prefix(q).and_then(|s| s.strip_suffix(q)) {
                 rest = body;
@@ -126,9 +127,26 @@ impl Session {
             ["batch", entries @ ..] => self.batch(entries, persistent),
             ["bind", rest @ ..] => self.bind(rest, persistent),
             _ => {
-                let plan = self.request(words, persistent)?;
+                let plan = self.read_request(words, persistent)?;
                 self.run_item(words, plan, persistent, true)
             }
+        }
+    }
+
+    fn read_request(&mut self, words: &[&str], persistent: bool) -> Result<Plan> {
+        if let ["fresh", args @ ..] = words {
+            if !persistent {
+                return Err("fresh requires a plugin or MCP session".into());
+            }
+            let plan = self.resolve(args)?;
+            if !plan.is_read() {
+                return Err(
+                    "fresh requires read, tail, raw, match, rx or a file read alias".into(),
+                );
+            }
+            Ok(plan)
+        } else {
+            self.request(words, persistent)
         }
     }
 
@@ -159,9 +177,14 @@ impl Session {
         if split < rest.len() {
             call.extend_from_slice(&rest[split + 1..]);
         }
-        let out = run_checked(self.root(), self.resolve(&call)?, persistent)?;
+        let plan = self.resolve(&call)?;
+        let is_read = plan.is_read();
+        let out = run_checked(self.root(), plan, persistent)?;
         if out.code == 0 {
             self.define(scope, "aliases", name, &value)?;
+            if persistent && is_read {
+                self.usage.reads += 1;
+            }
         }
         Ok(out)
     }
@@ -184,10 +207,30 @@ impl Session {
             _ => None,
         };
         let baseline = persistent.then(|| plan.baseline()).flatten();
-        let snippet = matches!(plan, Plan::Snippet(_));
+        let count_result = matches!(plan, Plan::Snippet(_) | Plan::Summary(..));
+        let history_plan = (persistent && plan.is_read()).then(|| plan.clone());
         let mut out = run_checked(self.root(), plan, persistent)?;
-        if out.code == 0 && persistent && (baseline.is_some() || snippet) {
+        if out.code == 0 && persistent && (baseline.is_some() || count_result) {
             self.record(words, baseline);
+            if let Some(plan) = history_plan {
+                self.usage.reads += 1;
+                let fresh = words.first() == Some(&"fresh");
+                if fresh || (self.usage.threshold > 0 && self.vocab.behavior.guided()) {
+                    let capture = self
+                        .memory
+                        .text
+                        .iter()
+                        .find(|(k, v)| {
+                            self.active.contains("text")
+                                && !self.usage.declared.contains(*k)
+                                && **v == out.stdout
+                        })
+                        .map(|(k, _)| k.as_str());
+                    self.usage
+                        .history
+                        .remember(&plan, &mut out.stdout, fresh, capture);
+                }
+            }
             if let Some((limit, note)) = cap
                 && limit >= 40
                 && out.stdout.lines().count() >= limit as usize
@@ -228,7 +271,7 @@ impl Session {
                 return Err(format!("batch item {}: read-only requests only", i + 1));
             }
             let plan = self
-                .request(&item, false)
+                .read_request(&item, persistent && verb == "fresh")
                 .map_err(|e| format!("batch item {}: {e}", i + 1))?;
             plans.push((item, plan));
         }
@@ -239,15 +282,38 @@ impl Session {
         let mut stdout = String::new();
         let mut code = 0;
         let mut previous = Vec::new();
+        let mut reads = Vec::new();
+        let mut shortcut = None;
         for (i, (item, plan)) in plans.into_iter().enumerate() {
             let verb = item[0];
             if stdout.len() >= LIMIT {
                 return Err("batch too large, split into smaller requests".into());
             }
+            let literal_read = plan.is_read() && verb != "fresh";
+            if literal_read && let Some((_, n)) = reads.iter().find(|(p, _)| *p == plan) {
+                writeln!(stdout, "[{} {verb}] = [{n}]", i + 1).unwrap();
+                if stdout.len() > LIMIT {
+                    return Err("batch too large, split into smaller requests".into());
+                }
+                if persistent {
+                    self.record(&item, plan.baseline());
+                    self.usage.reads += 1;
+                }
+                continue;
+            }
+            let cache = literal_read.then(|| plan.clone());
             let (body, status) = match self.run_item(&item, plan, persistent, false) {
                 Ok(out) => (out.stdout + &out.stderr, out.code),
                 Err(message) => (message, 2),
             };
+            if status == 0
+                && let Some(plan) = cache
+            {
+                reads.push((plan, i + 1));
+                if persistent && shortcut.is_none() {
+                    shortcut = self.batch_shortcut(&item);
+                }
+            }
             write!(stdout, "[{} {verb}", i + 1).unwrap();
             if status != 0 {
                 code = status;
@@ -272,7 +338,7 @@ impl Session {
         }
         if persistent
             && stdout.len() + 512 < LIMIT
-            && let Some(tip) = self.hint()
+            && let Some(tip) = shortcut.or_else(|| self.hint())
         {
             writeln!(stdout, "[hint: {tip}]").unwrap();
         }
@@ -332,12 +398,17 @@ impl Session {
             _ => {}
         }
         let out = if let Some(name) = capture {
-            let out = run_checked(self.root(), self.resolve(&args[2..])?, true)?;
+            let plan = self.resolve(&args[2..])?;
+            let is_read = plan.is_read();
+            let out = run_checked(self.root(), plan, true)?;
             if out.code == 0 {
                 if out.stdout.len() > LIMIT || !out.stderr.is_empty() {
                     return Err("capture requires at most 64 KiB of stdout and no stderr".into());
                 }
                 self.define("session", "text", name, &out.stdout)?;
+                if is_read {
+                    self.usage.reads += 1;
+                }
                 return Ok(format!("saved text {name} in session"));
             }
             out
